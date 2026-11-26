@@ -146,6 +146,7 @@ extern "C" int main()
 	isotp->Send(&alive, 1U);
 	while (true)
 	{
+        efiGenieHandler.SendSubscriptions();
 		_engineMain.Loop();
 	}
 }
