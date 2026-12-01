@@ -275,4 +275,7 @@ SECTIONS
 	       "interrupt cache-lock region exceeds one quarter of L1 cache")
 	ASSERT(SIZEOF(.application_header) == 0x18, "compact application header has wrong size")
 	ASSERT((__APPLICATION_IMAGE_END - ORIGIN(FLASH)) <= LENGTH(FLASH), "application image exceeds flash")
+	/* The last two blocks share an RWW partition; keep config writes independent of code. */
+	ASSERT(__APPLICATION_IMAGE_END <= 0x002C0000, "application overlaps the config RWW partition")
+	ASSERT(_config == 0x002E0000, "config must occupy the last 128-KiB flash block")
 }
