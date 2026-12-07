@@ -51,8 +51,8 @@ namespace E78
 		_mcuAnalogService.InitPin(TranslatePin(pin));
 	}
 
-	float E78AnalogService::ReadPin(EmbeddedIOServices::analogpin_t pin)
+	float E78AnalogService::Read(EmbeddedIOServices::analogpin_t pin)
 	{
-		return _mcuAnalogService.ReadPin(TranslatePin(pin));
+		return _mcuAnalogService.Read(TranslatePin(pin));
 	}
 }

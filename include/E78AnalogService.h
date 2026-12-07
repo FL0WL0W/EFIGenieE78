@@ -22,7 +22,7 @@ namespace E78
 		E78AnalogService();
 
 		void InitPin(EmbeddedIOServices::analogpin_t pin) override;
-		float ReadPin(EmbeddedIOServices::analogpin_t pin) override;
+		float Read(EmbeddedIOServices::analogpin_t pin) override;
 	};
 }
 

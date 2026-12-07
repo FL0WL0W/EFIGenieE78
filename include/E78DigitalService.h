@@ -34,8 +34,8 @@ namespace E78
 
 		void InitPin(EmbeddedIOServices::digitalpin_t pin,
 			EmbeddedIOServices::PinDirection direction) override;
-		bool ReadPin(EmbeddedIOServices::digitalpin_t pin) override;
-		void WritePin(EmbeddedIOServices::digitalpin_t pin, bool value) override;
+		bool Read(EmbeddedIOServices::digitalpin_t pin) override;
+		void Write(EmbeddedIOServices::digitalpin_t pin, bool value) override;
 		void AttachInterrupt(EmbeddedIOServices::digitalpin_t pin,
 			EmbeddedIOServices::callback_t callBack) override;
 		void DetachInterrupt(EmbeddedIOServices::digitalpin_t pin) override;

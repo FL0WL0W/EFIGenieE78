@@ -43,8 +43,8 @@ namespace MPC5xxx
 		void InitPin(
 			EmbeddedIOServices::digitalpin_t pin,
 			EmbeddedIOServices::PinDirection direction) override;
-		bool ReadPin(EmbeddedIOServices::digitalpin_t pin) override;
-		void WritePin(
+		bool Read(EmbeddedIOServices::digitalpin_t pin) override;
+		void Write(
 			EmbeddedIOServices::digitalpin_t pin,
 			bool value) override;
 		void AttachInterrupt(

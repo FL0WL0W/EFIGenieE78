@@ -92,13 +92,13 @@ namespace MPC5xxx
 		(void)direction;
 	}
 
-	bool DelphiDSIDigitalService::ReadPin(
+	bool DelphiDSIDigitalService::Read(
 		EmbeddedIOServices::digitalpin_t pin)
 	{
 		return pin < kOutputCount && (_value & (1UL << pin)) != 0U;
 	}
 
-	void DelphiDSIDigitalService::WritePin(
+	void DelphiDSIDigitalService::Write(
 		EmbeddedIOServices::digitalpin_t pin,
 		bool value)
 	{

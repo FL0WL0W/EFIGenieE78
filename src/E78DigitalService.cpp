@@ -151,33 +151,33 @@ namespace E78
 			_mcuDigitalService.InitPin(translated, direction);
 	}
 
-	bool E78DigitalService::ReadPin(EmbeddedIOServices::digitalpin_t pin)
+	bool E78DigitalService::Read(EmbeddedIOServices::digitalpin_t pin)
 	{
 		EmbeddedIOServices::digitalpin_t translated = TranslateInputPin(pin);
 		if (translated == UnmappedPin)
 			translated = TranslateOutputPin(pin);
 		if (translated == UnmappedPin) return false;
 		if ((translated & DSIPinFlag) != 0U)
-			return _dsiDigitalService.ReadPin(translated & ~DSIPinFlag);
+			return _dsiDigitalService.Read(translated & ~DSIPinFlag);
 		if ((translated & DSPIPinFlag) != 0U)
 			return _delphiDevice.ReadDiscreteOutput(
 				static_cast<std::uint8_t>(translated & ~DSPIPinFlag));
-		return _mcuDigitalService.ReadPin(translated);
+		return _mcuDigitalService.Read(translated);
 	}
 
-	void E78DigitalService::WritePin(
+	void E78DigitalService::Write(
 		EmbeddedIOServices::digitalpin_t pin,
 		bool value)
 	{
 		const EmbeddedIOServices::digitalpin_t translated = TranslateOutputPin(pin);
 		if (translated == UnmappedPin) return;
 		if ((translated & DSIPinFlag) != 0U)
-			_dsiDigitalService.WritePin(translated & ~DSIPinFlag, value);
+			_dsiDigitalService.Write(translated & ~DSIPinFlag, value);
 		else if ((translated & DSPIPinFlag) != 0U)
 			_delphiDevice.WriteDiscreteOutput(
 				static_cast<std::uint8_t>(translated & ~DSPIPinFlag), value);
 		else
-			_mcuDigitalService.WritePin(translated, value);
+			_mcuDigitalService.Write(translated, value);
 	}
 
 	void E78DigitalService::AttachInterrupt(
