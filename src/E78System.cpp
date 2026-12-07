@@ -152,11 +152,12 @@ namespace E78
 		  ON20845(_on20845SPI),
 		  MPM(_mpmSPI),
 		  Delphi28046304(_delphi28046304SPI),
-		  DigitalService(
+		  DigitalService(E78DigitalPinMapper{
 			  MPCDigitalService,
 			  DelphiDigitalOutputService,
-			  Delphi28046304),
-		  AnalogService()
+			  Delphi28046304}),
+		  MPCAnalogService(EQADC),
+		  AnalogService(E78AnalogPinMapper{MPCAnalogService})
 	{
 		// E78 board-specific SPI routing, copied from the stock application's
 		// PCR image. E78System owns every pad it uses and does not depend on

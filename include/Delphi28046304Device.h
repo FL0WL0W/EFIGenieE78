@@ -2,6 +2,7 @@
 #define DELPHI28046304DEVICE_H
 
 #include "ISPIService.h"
+#include "IDigitalService.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -20,7 +21,7 @@ namespace E78
 	 * watchdog service owns protocol state but no clock; its caller determines
 	 * the service cadence.
 	 */
-	class Delphi28046304Device final
+	class Delphi28046304Device final : public EmbeddedIOServices::IDigitalService
 	{
 	private:
 		static constexpr std::size_t MaximumWords = 19U;
@@ -56,6 +57,16 @@ namespace E78
 		explicit Delphi28046304Device(
 			EmbeddedIOServices::ISPIService& service)
 			: _service(service) {}
+
+		// Digital pins 9-11 select the cached discrete output bits. Initialization
+		// and interrupts have no hardware action for these output-only channels.
+		void InitPin(EmbeddedIOServices::digitalpin_t,
+			EmbeddedIOServices::PinDirection) override {}
+		bool Read(EmbeddedIOServices::digitalpin_t pin) override;
+		void Write(EmbeddedIOServices::digitalpin_t pin, bool value) override;
+		void AttachInterrupt(EmbeddedIOServices::digitalpin_t,
+			EmbeddedIOServices::callback_t) override {}
+		void DetachInterrupt(EmbeddedIOServices::digitalpin_t) override {}
 
 		bool Transfer(
 			const std::uint16_t* transmit,

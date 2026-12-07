@@ -1,29 +1,19 @@
-#include "MPC5xxxAnalogService.h"
-
 #ifndef E78ANALOGSERVICE_H
 #define E78ANALOGSERVICE_H
 
+#include "AnalogServiceRouter.h"
+
 namespace E78
 {
-	/**
-	 * E78 connector-level digital I/O.
-	 *
-	 * Connector pins are encoded as connector * 100 + cavity. For example,
-	 * X1-53 is pin 153, X2-2 is pin 202, and X3-15 is pin 315.
-	 */
-	class E78AnalogService final : public EmbeddedIOServices::IAnalogService
-	{
-	private:
-		MPC5xxx::MPC5xxxAnalogService _mcuAnalogService;
+    // Connector pins are encoded as connector * 100 + cavity (X2-63 = 263).
+    struct E78AnalogPinMapper
+    {
+        EmbeddedIOServices::IAnalogService& mcu;
 
-		static EmbeddedIOServices::analogpin_t TranslatePin(EmbeddedIOServices::analogpin_t connectorPin);
+        EmbeddedIOServices::PinRoute<EmbeddedIOServices::IAnalogService> operator()(
+            EmbeddedIOServices::analogpin_t pin) const;
+    };
 
-	public:
-		E78AnalogService();
-
-		void InitPin(EmbeddedIOServices::analogpin_t pin) override;
-		float Read(EmbeddedIOServices::analogpin_t pin) override;
-	};
+    using E78AnalogService = EmbeddedIOServices::AnalogServiceRouter<E78AnalogPinMapper>;
 }
-
 #endif

@@ -7,6 +7,7 @@
 #include "E78AnalogService.h"
 #include "ICommunicationService.h"
 #include "MPC5xxxDigitalService.h"
+#include "MPC5xxxAnalogService.h"
 #include "MPC5xxxFlexCAN2Service.h"
 #include "MPC5xxxSPIService.h"
 #include "MPC5xxxEMIOSTimerService.h"
@@ -49,6 +50,7 @@ namespace E78
 		MPMDevice MPM;
 		Delphi28046304Device Delphi28046304;
 		E78DigitalService DigitalService;
+		MPC5xxx::MPC5xxxAnalogService MPCAnalogService;
 		E78AnalogService AnalogService;
 
 		E78System();

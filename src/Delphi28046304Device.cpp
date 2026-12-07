@@ -145,6 +145,17 @@ namespace E78
 		return Transfer(request, 4U, responseCallback);
 	}
 
+	bool Delphi28046304Device::Read(EmbeddedIOServices::digitalpin_t pin)
+	{
+		return pin >= 9U && pin <= 11U && ReadDiscreteOutput(static_cast<std::uint8_t>(pin));
+	}
+
+	void Delphi28046304Device::Write(EmbeddedIOServices::digitalpin_t pin, bool value)
+	{
+		if (pin >= 9U && pin <= 11U)
+			WriteDiscreteOutput(static_cast<std::uint8_t>(pin), value);
+	}
+
 	bool Delphi28046304Device::WriteDiscreteOutput(
 		std::uint8_t bit,
 		bool value)
