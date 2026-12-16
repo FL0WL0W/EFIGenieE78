@@ -19,10 +19,9 @@
         "CMAKE_ASM_FLAGS_RELEASE": "-mcpu=e200z6",
         "CMAKE_EXE_LINKER_FLAGS_RELEASE": "-Wl,--gc-sections -Wl,-Map,firmware.map -T\"${sourceDir}/MPC5566_FLASH.ld\"",
         "CMAKE_CXX_EXTENSIONS": "OFF",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
-        "MPC5566_BOOTLOADER_IMAGE": "${sourceDir}/bootloader.bin"
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
       },
-      "description": "Book E application with a compact header at 0x80000 and entry at 0x80018"
+      "description": "Book E application with an RCHW at 0x10000 and entry at 0x80000"
     }
   ],
   "buildPresets": [

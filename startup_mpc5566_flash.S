@@ -7,9 +7,7 @@ _start:
 
 # Initialize every GPR before any value can be spilled in lock-step mode.
 
-# 1 is deliberately preserved.  The resident bootloader constructed a
-# fully initialized cache-as-RAM stack at 0x60000000 and calls this entry as
-# a normal function.  Cold internal SRAM does not yet have valid ECC.
+# Leave r1 alone until the application SRAM stack has valid ECC.
 	li	0, 0
 	li	2, 0
 	li	3, 0
@@ -49,12 +47,9 @@ _start:
     isync
     mtspr 512, 0
 
-# Establish valid ECC across the complete application-side SRAM window.
-# This includes 0x40010000, where the RAM-download kernel is linked, so an
-# upload through UDS can write it without first entering BAM/boot-pin mode.
-# The resident bootloader's live 0x40000000..0x40007FFF window is preserved.
-	lis	5, __APPLICATION_SRAM_START@h
-	ori	5, 5, __APPLICATION_SRAM_START@l
+# Initialize application SRAM without touching the retained boot contract.
+	lis	5, __boot_contract_end@h
+	ori	5, 5, __boot_contract_end@l
 	lis	6, __APPLICATION_SRAM_END@h
 	ori	6, 6, __APPLICATION_SRAM_END@l
 	bl	InitializeSramEccRange
@@ -75,10 +70,10 @@ InitializeApplicationSramEccLoop:
 	blr
 ApplicationSramEccInitialized:
 
-# SRAM now has valid ECC, so move off the bootloader's 16 KiB cache stack
-# and onto the application's dedicated SRAM stack before calling any C code.
+# Install the application stack before calling compiled code.
 	lis	1, __SP_INIT@h
 	ori	1, 1, __SP_INIT@l
+	stwu	0, -16(1)	# Initial ABI linkage area.
 
 # Copy ordinary initialized data from its flash load address to SRAM.
 	lis	4, __DATA_LOAD@h
@@ -246,186 +241,3 @@ CallFunctionArrayComplete:
 	mtlr	0
 	addi	1, 1, 32
 	blr
-
-# Application callbacks exported to the patched resident bootloader through
-# the compact header at 0x00080004. These routines can be called before _start,
-# so they must not depend on the application's 2/13, data, BSS, or heap.
-	.section .boot_callback_code, "ax"
-	.align 2
-
-E78LoadBootParameterBlock:
-	stwu	1, -32(1)
-	mflr	0
-	stw	0, 36(1)
-	stw	30, 24(1)
-	stw	31, 28(1)
-
-# Match the stock application's preparation of 0x40000480..0x400008BF.
-	lis	3, 0x4000
-	ori	3, 3, 0x0480
-	li	30, 0
-	li	31, 0
-	li	5, 0x0088
-	mtctr	5
-E78ClearBootParameterWorkspace:
-	stmw	30, 0(3)
-	addi	3, 3, 8
-	bdnz	E78ClearBootParameterWorkspace
-
-# LoadBootParameterBlock is resident in the preserved stock bootloader.
-	lis	12, 0x0000
-	ori	12, 12, 0x8B28
-	lis	3, 0x4000
-	ori	3, 3, 0x0480
-	mtctr	12
-	bctrl
-
-	lwz	30, 24(1)
-	lwz	31, 28(1)
-	lwz	0, 36(1)
-	mtlr	0
-	addi	1, 1, 32
-	blr
-
-	.globl E78BootValidateApplicationState
-	.type E78BootValidateApplicationState, @function
-E78BootValidateApplicationState:
-# An application-requested upload is carried across a full software-system
-# reset in the last aligned ECC granule of SRAM.  Never inspect that SRAM on
-# a cold or externally generated reset: its ECC may not have been initialized.
-	lis	4, 0xC3F9
-	lwz	5, 0x000C(4)		# SIU.RSR
-	lis	6, 0x0002		# RSR[SSRS]
-	and.	5, 5, 6
-	beq	E78BootPerformNormalValidation
-
-	lis	4, __BOOT_UPLOAD_REQUEST@h
-	ori	4, 4, __BOOT_UPLOAD_REQUEST@l
-	lwz	5, 0(4)
-	lis	6, 0x4555		# "EUPL"
-	ori	6, 6, 0x504C
-	cmpw	5, 6
-	bne	E78BootPerformNormalValidation
-	lwz	5, 4(4)
-	lis	6, 0xBAAA		# complement of "EUPL"
-	ori	6, 6, 0xAFB3
-	cmpw	5, 6
-	bne	E78BootPerformNormalValidation
-
-# Consume the one-shot request before entering the upload routine. The ECC
-# granule is already valid after the software reset, so ordinary word stores
-# are safe here.
-	li	5, 0
-	stw	5, 0(4)
-	stw	5, 4(4)
-	msync
-
-# The reset restarted BAM/the resident bootloader, so its cache-as-RAM stack
-# has been constructed again and is safe to use. Enter the stock secondary
-# upload routine without returning through the application-validation caller.
-	wrteei	0
-	lis	1, 0x6000
-	ori	1, 1, 0x3FF0
-	lis	12, 0x0002
-	lwz	12, -0x5060(12)	# pointer at 0x0001AFA0
-	mtctr	12
-	bctr
-
-E78BootPerformNormalValidation:
-	stwu	1, -16(1)
-	mflr	0
-	stw	0, 20(1)
-	bl	E78LoadBootParameterBlock
-
-	lis	4, 0x4000
-	lhz	5, 0x0824(4)
-	li	3, 0
-	cmpwi	5, 0
-	beq	E78BootValidationComplete
-	cmplwi	5, 0xFFFF
-	beq	E78BootValidationComplete
-	lhz	6, 0x081C(4)
-	not	6, 6
-	clrlwi	6, 6, 16
-	cmpw	5, 6
-	beq	E78BootValidationComplete
-	li	3, 1
-E78BootValidationComplete:
-	lwz	0, 20(1)
-	mtlr	0
-	addi	1, 1, 16
-	blr
-	.size E78BootValidateApplicationState, .-E78BootValidateApplicationState
-
-	.globl E78BootGetParameterBlock758
-	.type E78BootGetParameterBlock758, @function
-E78BootGetParameterBlock758:
-	stwu	1, -16(1)
-	mflr	0
-	stw	0, 20(1)
-	bl	E78LoadBootParameterBlock
-	lis	3, 0x4000
-	ori	3, 3, 0x0758
-	lwz	0, 20(1)
-	mtlr	0
-	addi	1, 1, 16
-	blr
-	.size E78BootGetParameterBlock758, .-E78BootGetParameterBlock758
-
-	.globl E78BootGetApplicationIdentifier
-	.type E78BootGetApplicationIdentifier, @function
-E78BootGetApplicationIdentifier:
-	lis	3, E78ApplicationIdentifier@h
-	ori	3, 3, E78ApplicationIdentifier@l
-	blr
-	.size E78BootGetApplicationIdentifier, .-E78BootGetApplicationIdentifier
-
-	.globl E78BootGetParameterBlock754
-	.type E78BootGetParameterBlock754, @function
-E78BootGetParameterBlock754:
-	stwu	1, -16(1)
-	mflr	0
-	stw	0, 20(1)
-	bl	E78LoadBootParameterBlock
-	lis	3, 0x4000
-	ori	3, 3, 0x0754
-	lwz	0, 20(1)
-	mtlr	0
-	addi	1, 1, 16
-	blr
-	.size E78BootGetParameterBlock754, .-E78BootGetParameterBlock754
-
-	.align 2
-E78ApplicationIdentifier:
-# The four bytes returned by the stock E78 application for boot service 1A C1.
-	.byte 0x00, 0xC1, 0x52, 0x45
-
-# Request a full software-system reset. The bootloader will recreate all of
-# its own context and E78BootValidateApplicationState will consume the retained
-# SRAM marker and enter its secondary upload routine.
-	.section .text_booke, "ax"
-	.align 2
-	.globl ExitToBootloaderUploadRoutine
-	.type ExitToBootloaderUploadRoutine, @function
-ExitToBootloaderUploadRoutine:
-	wrteei	0
-# Write the magic and its complement into one aligned 64-bit ECC granule.
-# 30/31 are intentionally not preserved because this function cannot return.
-	lis	29, __BOOT_UPLOAD_REQUEST@h
-	ori	29, 29, __BOOT_UPLOAD_REQUEST@l
-	lis	30, 0x4555		# "EUPL"
-	ori	30, 30, 0x504C
-	lis	31, 0xBAAA
-	ori	31, 31, 0xAFB3
-	stmw	30, 0(29)
-	msync
-
-# SIU.SRCR[SSR] requests a full internal system reset through BAM. SER is not
-# sufficient because it would not reconstruct the resident bootloader state.
-	lis	3, 0xC3F9
-	lis	4, 0x8000
-	stw	4, 0x0010(3)		# SIU.SRCR = SSR
-	msync
-E78WaitForSoftwareSystemReset:
-	b	E78WaitForSoftwareSystemReset
-	.size ExitToBootloaderUploadRoutine, .-ExitToBootloaderUploadRoutine

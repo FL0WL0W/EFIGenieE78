@@ -7,9 +7,9 @@ floating point. Double precision uses software helpers.
 ## Build
 
 Requirements: CMake 4.0+, GNU Make, Git, Python 3, a native C/C++17 compiler
-(Clang 18 works), Bash, GNU coreutils, and `xxd`. Network access is needed to
-fetch dependencies and refresh the LLVM fork. The stock `bootloader.bin` is
-included as the input for the existing compact-header patch.
+(Clang 18 works), Bash, and GNU coreutils. Network access is needed to
+fetch dependencies and refresh the LLVM fork. CMake fetches BootloaderMPC
+and builds its E78 target with the same compiler.
 
 ```bash
 cmake --preset MPC5566-Flash-Release
@@ -66,12 +66,14 @@ Outputs are written into the current build directory. For the supplied preset:
 | --- | --- |
 | `firmware.elf` | Application ELF with symbols |
 | `firmware.map` | Linker map |
-| `EFIGenie-E78.bin` | Compact application image starting at `0x80000` |
+| `EFIGenie-E78.bin` | Application binary based at `0x10000`, including its RCHW |
 | `EFIGenie-E78.hex` | Application in Intel HEX format |
-| `EFIGenie-E78-Bootloader.bin` | Stock bootloader with the compact-header patch |
+| `EFIGenie-E78-Bootloader.bin` | BootloaderMPC and its programming kernel, based at `0x4000` |
 | `EFIGenie-E78-Full.bin` | Complete 3 MiB flash image |
 
-The compact header is 24 bytes and the entry point is `0x80018`. Existing
-library flash-block addresses, the configuration region at `0x2E0000`, and the
-retained boot-upload request marker at `0x4001FFF0` are preserved. The image
-builder verifies the header length, callback addresses, and final validity marker.
+Flash the full image at address zero. It places the bootloader RCHW at
+`0x4000` and the application RCHW at `0x10000`, with the application
+entry at `0x80000`. The existing library flash blocks and configuration
+region at `0x2E0000` retain their addresses. The first 128 bytes of SRAM
+hold the retained boot contract. The application uses it to report
+progress and request programming mode on UDS `10 02`.

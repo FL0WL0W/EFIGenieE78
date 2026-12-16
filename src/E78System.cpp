@@ -1,4 +1,5 @@
 #include "E78System.h"
+#include "BootApi.hpp"
 
 #include "MPC5xxx.h"
 
@@ -111,9 +112,10 @@ namespace E78
 {
 	E78System::SystemClockInitializer::SystemClockInitializer()
 	{
+		const auto* boot = mpc::GetBootApi();
 		MPC5xxx::MPC55xxSystemClockService::Initialize(
-			8000000U,
-			128000000U);
+			boot ? boot->referenceClockHz : 8000000U,
+			boot ? boot->systemClockHz : 128000000U);
 	}
 
 	E78System::E78System()

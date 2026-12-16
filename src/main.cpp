@@ -1,3 +1,5 @@
+#include "BootApi.hpp"
+#include "MPC5xxx.h"
 #include "E78System.h"
 #include "UDSService.h"
 #include "ServiceRegistry.h"
@@ -14,7 +16,21 @@ using namespace EmbeddedIOServices;
 using namespace EmbeddedIOOperations;
 using namespace OperationArchitecture;
 
-extern "C" [[noreturn]] void ExitToBootloaderUploadRoutine();
+namespace
+{
+	void RequestProgrammingReset()
+	{
+		if (const auto* boot = mpc::GetBootApi())
+		{
+			asm volatile("wrteei 0" ::: "memory");
+			boot->requestProgrammingMode();
+			asm volatile("msync" ::: "memory");
+			SIU.SRCR.R = 0x80000000U;
+			asm volatile("msync" ::: "memory");
+			for (;;) asm volatile("" ::: "memory");
+		}
+	}
+}
 
 extern "C" __attribute__((weak)) bool WriteToFlash(
 	std::uint32_t address,
@@ -193,8 +209,14 @@ bool e78_start() {
 
 extern "C" int main()
 {
+	const auto* boot = mpc::GetBootApi();
+	mpc::Word progress = 0;
+	if (boot) boot->publishProgress(++progress);
 	E78::E78System system;
+	if (boot) boot->publishProgress(++progress);
 
+	SIU.PCR[83U].R = 0x060CU; // CAN-A transmit
+	SIU.PCR[84U].R = 0x0500U; // CAN-A receive
 	const uint8_t canBusA = MPC5xxx::MPC5xxxFlexCAN2Service::Initialize(
 			CAN_A,
 			MPC5xxx::CANBaudRate::Kbps500,
@@ -213,6 +235,7 @@ extern "C" int main()
 	asm volatile("wrteei 1\n\tisync" ::: "memory");
 
 	system.Initialize();
+	if (boot) boot->publishProgress(++progress);
 	_serviceRegistry.Register<IDigitalService>(&system.DigitalService);
 	_serviceRegistry.Register<IAnalogService>(&system.AnalogService);
 	_serviceRegistry.Register<ITimerService>(&system.TimerService);
@@ -223,14 +246,17 @@ extern "C" int main()
 				  {0x7E8U, canBusA},
 				  &system.TimerService);
 	
+	extern unsigned char __boot_contract_end[], __APPLICATION_SRAM_END[];
+	const auto ramStart = reinterpret_cast<std::uint32_t>(__boot_contract_end);
+	const auto ramSize = reinterpret_cast<std::uint32_t>(__APPLICATION_SRAM_END) - ramStart;
 	const E78::UDSMemoryRegion udsReadRegions[] = {
 		{0x00000000U, 0x00300000U, true},
 		{0x00FFFC00U, 0x00000400U, true},
-		{0x40000000U, 0x00020000U, false},
+		{ramStart, ramSize, false},
 	};
 	const E78::UDSMemoryRegion udsWriteRegions[] = {
 		{reinterpret_cast<uint32_t>(&_config), 0x00020000U, true},
-		{0x40000000U, 0x00020000U, false},
+		{ramStart, ramSize, false},
 	};
 	E78::UDSService uds(
 		*isotp,
@@ -239,7 +265,7 @@ extern "C" int main()
 		udsWriteRegions,
 		sizeof(udsWriteRegions) / sizeof(udsWriteRegions[0]),
 		WriteToFlash,
-		ExitToBootloaderUploadRoutine);
+		boot ? RequestProgrammingReset : nullptr);
 
 
 	CommunicationHandler_EFIGenie efiGenieHandler(&_variableMap, &system.TimerService, e78_write, e78_quit, e78_start, &_config);
@@ -252,12 +278,15 @@ extern "C" int main()
 	});
 
 	e78_start();
+	if (boot) boot->publishProgress(++progress);
 
 	const std::uint8_t alive = 0x01U;
 	isotp->Send(&alive, 1U);
+	unsigned loops = 0;
 	while (true)
 	{
-        efiGenieHandler.SendSubscriptions();
+		efiGenieHandler.SendSubscriptions();
 		_engineMain.Loop();
+		if (boot && (++loops & 63U) == 0U) boot->publishProgress(++progress);
 	}
 }

@@ -2,102 +2,47 @@
 
 set -euo pipefail
 
-if [[ $# -ne 5 ]]; then
-    echo "Usage: $0 <bootloader.bin> <application.bin> <output.bin> <application-offset> <flash-size>" >&2
+if [[ $# -ne 3 ]]; then
+    echo "Usage: $0 <bootloader.bin> <application.bin> <output.bin>" >&2
     exit 2
 fi
 
-bootloader_path=$1
-application_path=$2
-output_path=$3
-application_offset=$(( $4 ))
-flash_size=$(( $5 ))
+bootloader=$1
+application=$2
+output=$3
+boot_offset=$((0x4000))
+app_offset=$((0x10000))
+app_entry=$((0x80000))
+flash_size=$((0x300000))
+config_offset=$((0x2e0000))
+boot_size=$(stat -c %s "$bootloader")
+app_size=$(stat -c %s "$application")
+app_end=$((app_offset + app_size))
 
-if [[ ! -f "$bootloader_path" ]]; then
-    echo "Bootloader image not found: $bootloader_path" >&2
+if (( boot_size < 12 || boot_offset + boot_size > app_offset ||
+      app_end <= app_entry || app_end > config_offset )); then
+    echo "Bootloader or application image does not fit its flash region" >&2
     exit 1
 fi
 
-if [[ ! -f "$application_path" ]]; then
-    echo "Application image not found: $application_path" >&2
+boot_header=$(od -An -tx1 -N8 "$bootloader" | tr -d ' \n')
+app_header=$(od -An -tx1 -N8 "$application" | tr -d ' \n')
+if [[ "$boot_header" != 005a000000004008 || "$app_header" != 045a000000080000 ]]; then
+    echo "Unexpected bootloader or application RCHW and reset vector" >&2
     exit 1
 fi
 
-bootloader_size=$(stat -c %s "$bootloader_path")
-application_size=$(stat -c %s "$application_path")
-application_end=$((application_offset + application_size))
-application_region_size=$((flash_size - application_offset))
-
-if (( bootloader_size != application_offset )); then
-    printf 'Bootloader is 0x%X bytes; expected exactly 0x%X bytes\n' \
-        "$bootloader_size" "$application_offset" >&2
-    exit 1
-fi
-
-if (( application_end > flash_size )); then
-    printf 'Application ends at 0x%X, beyond flash size 0x%X\n' \
-        "$application_end" "$flash_size" >&2
-    exit 1
-fi
-
-if (( application_size < 0x1A || application_size > application_region_size )); then
-	printf 'Application size 0x%X is outside the valid compact-image range\n' \
-		"$application_size" >&2
-	exit 1
-fi
-
-header_hex=$(od -An -tx1 -N24 "$application_path" | tr -d ' \n')
-if [[ "${header_hex:0:4}" != "aa55" || "${header_hex:4:4}" != "0001" ]]; then
-	echo "Application is missing compact header AA55/version 1" >&2
-	exit 1
-fi
-for callback_index in 0 1 2 3; do
-	callback_word=${header_hex:$((8 + callback_index * 8)):8}
-	if [[ "$callback_word" == "00000000" || "$callback_word" == "ffffffff" ]]; then
-		printf 'Invalid bootloader callback %d in application header: %s\n' \
-			"$callback_index" "$callback_word" >&2
-		exit 1
-	fi
-	callback_address=$((16#$callback_word))
-	if (( callback_address < application_offset ||
-		  callback_address >= application_end - 2 )); then
-		printf 'Bootloader callback %d points outside application code: 0x%08X\n' \
-			"$callback_index" "$callback_address" >&2
-		exit 1
-	fi
-done
-
-header_image_size=$((16#${header_hex:40:8}))
-if (( header_image_size != application_size )); then
-	printf 'Header image length is 0x%X; actual application size is 0x%X\n' \
-		"$header_image_size" "$application_size" >&2
-	exit 1
-fi
-
-end_marker=$(od -An -tx1 -N2 -j $((application_size - 2)) \
-	"$application_path" | tr -d ' \n')
-if [[ "$end_marker" != "55aa" ]]; then
-	echo "Compact application is missing its ending 55AA validity marker" >&2
-	exit 1
-fi
-
-if [[ "$output_path" == "$bootloader_path" || "$output_path" == "$application_path" ]]; then
+if [[ "$output" -ef "$bootloader" || "$output" -ef "$application" ]]; then
     echo "Output path must not overwrite an input image" >&2
     exit 1
 fi
 
-# Begin with an erased flash image, then place each component at its address.
-head -c "$flash_size" /dev/zero | tr '\000' '\377' > "$output_path"
-dd if="$bootloader_path" of="$output_path" conv=notrunc status=none
-dd if="$application_path" of="$output_path" bs=1 seek="$application_offset" \
-    conv=notrunc status=none
+temp=$(mktemp "${output}.XXXXXX")
+trap 'rm -f "$temp"' EXIT
+head -c "$flash_size" /dev/zero | tr '\000' '\377' > "$temp"
+dd if="$bootloader" of="$temp" bs=1 seek="$boot_offset" conv=notrunc status=none
+dd if="$application" of="$temp" bs=1 seek="$app_offset" conv=notrunc status=none
+mv -f "$temp" "$output"
 
-output_size=$(stat -c %s "$output_path")
-if (( output_size != flash_size )); then
-    printf 'Generated image is 0x%X bytes; expected 0x%X bytes\n' \
-        "$output_size" "$flash_size" >&2
-    exit 1
-fi
-
-printf 'Built %s: patched bootloader 0x%X bytes, compact application 0x%X bytes, total 0x%X bytes\n' \
-	"$output_path" "$bootloader_size" "$application_size" "$output_size"
+printf 'Built %s: bootloader at 0x%X, application at 0x%X, total 0x%X bytes\n' \
+    "$output" "$boot_offset" "$app_offset" "$flash_size"

@@ -1,4 +1,4 @@
-/* E78 flash application image. The patched resident bootloader calls 0x00080018. */
+/* E78 flash application image for BootloaderMPC. */
 ENTRY(_start)
 
 __HEAP_SIZE  = 32000;
@@ -7,40 +7,26 @@ _config = 0x2E0000;
 
 MEMORY
 {
+	APP_HEADER (rx) : ORIGIN = 0x00010000, LENGTH = 8
 	FLASH (rx)  : ORIGIN = 0x00080000, LENGTH = 0x00260000
 	SRAM (rwx) : ORIGIN = 0x40000000, LENGTH = 0x00020000
 }
 
-/* Complete SRAM available to the application above the bootloader window. */
-__APPLICATION_SRAM_START = 0x40000000;
-__APPLICATION_SRAM_END = 0x40020000;
-/* Last aligned ECC granule is retained across the upload-request reset. */
-__BOOT_UPLOAD_REQUEST = __APPLICATION_SRAM_END - 0x10;
-/* The PowerPC stack grows toward lower addresses from this reserved region. */
-__STACK_REGION_START = __BOOT_UPLOAD_REQUEST - __STACK_SIZE;
+__APPLICATION_SRAM_END = ORIGIN(SRAM) + LENGTH(SRAM);
+__STACK_REGION_START = __APPLICATION_SRAM_END - __STACK_SIZE;
 
 SECTIONS
 {
-	.application_header ORIGIN(FLASH) :
+	INCLUDE boot-contract.ld
+	.application_rchw ORIGIN(APP_HEADER) :
 	{
-		/* Compact EFIGenie application header consumed by the patched bootloader. */
-		SHORT(0xAA55)
-		SHORT(0x0001) /* Header format version. */
-		LONG(E78BootValidateApplicationState)
-		LONG(E78BootGetParameterBlock758)
-		LONG(E78BootGetApplicationIdentifier)
-		LONG(E78BootGetParameterBlock754)
-		LONG(__APPLICATION_IMAGE_END - ORIGIN(FLASH))
-	} > FLASH
+		LONG(0x045A0000) /* Book E, core watchdog enabled. */
+		LONG(_start)
+	} > APP_HEADER
 
-	.startup 0x00080018 : ALIGN(4)
+	.startup ORIGIN(FLASH) : ALIGN(4)
 	{
 		KEEP(*(.startup))
-	} > FLASH
-
-	.boot_callback_code : ALIGN(4)
-	{
-		KEEP(*(.boot_callback_code))
 	} > FLASH
 
 	.text_booke : ALIGN(4)
@@ -207,12 +193,7 @@ SECTIONS
 	__DATA_LOAD = LOADADDR(.data);
 	__DATA_SIZE = SIZEOF(.data);
 
-	/* Written last in the compact image and located through the header length. */
-	.application_validity : ALIGN(2)
-	{
-		SHORT(0x55AA)
-		__APPLICATION_IMAGE_END = .;
-	} > FLASH
+	__APPLICATION_IMAGE_END = LOADADDR(.data) + SIZEOF(.data);
 
 	.bss (NOLOAD) : ALIGN(8)
 	{
@@ -251,8 +232,9 @@ SECTIONS
 
 	ASSERT(__APPLICATION_DATA_SRAM_END <= __HEAP, "application data overlaps the heap")
 	ASSERT(__HEAP_END <= __STACK_BOTTOM, "heap and stack regions overlap")
-	ASSERT(__SP_INIT == __BOOT_UPLOAD_REQUEST, "stack is not immediately below the boot upload marker")
-	ASSERT(ADDR(.startup) == 0x00080018, "patched-bootloader application entry moved")
+	ASSERT(__SP_INIT == __APPLICATION_SRAM_END, "stack must end at the top of SRAM")
+	ASSERT(__DATA_START >= __boot_contract_end, "application overlaps the retained boot contract")
+	ASSERT(_start == ORIGIN(FLASH), "application entry must match the start of application flash")
 	ASSERT(__INTERRUPT_CACHE_LOCK_END <= 0x000E0000,
 	       "application/platform code overlaps the first library block")
 	ASSERT(SIZEOF(.library_efigenie) <= 0x20000,
@@ -273,7 +255,7 @@ SECTIONS
 	ASSERT((__INTERRUPT_CACHE_LOCK_END & 31) == 0, "interrupt cache-lock end is not line aligned")
 	ASSERT((__INTERRUPT_CACHE_LOCK_END - __INTERRUPT_CACHE_LOCK_START) <= 0x2000,
 	       "interrupt cache-lock region exceeds one quarter of L1 cache")
-	ASSERT(SIZEOF(.application_header) == 0x18, "compact application header has wrong size")
+	ASSERT(SIZEOF(.application_rchw) == 8, "application RCHW and vector must be eight bytes")
 	ASSERT((__APPLICATION_IMAGE_END - ORIGIN(FLASH)) <= LENGTH(FLASH), "application image exceeds flash")
 	/* The last two blocks share an RWW partition; keep config writes independent of code. */
 	ASSERT(__APPLICATION_IMAGE_END <= 0x002C0000, "application overlaps the config RWW partition")
