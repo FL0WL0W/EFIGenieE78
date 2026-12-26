@@ -21,30 +21,7 @@ FetchContent_Declare(
 )
 
 FetchContent_MakeAvailable(EFIGenie)
-# Fetch the firmware sources without importing the application's toolchain flags.
-FetchContent_Declare(
-    BootloaderMPC
-    GIT_REPOSITORY https://github.com/FL0WL0W/BootloaderMPC.git
-    GIT_TAG        main
-    GIT_SHALLOW    TRUE
-    GIT_PROGRESS   TRUE
-    SOURCE_SUBDIR  _standalone
-)
-FetchContent_MakeAvailable(BootloaderMPC)
-include(ExternalProject)
-set(BOOTLOADER_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/BootloaderMPC")
-set(BOOTLOADER_BIN "${BOOTLOADER_BUILD_DIR}/E78-bootloader.bin")
-ExternalProject_Add(e78_bootloader
-    SOURCE_DIR "${bootloadermpc_SOURCE_DIR}"
-    BINARY_DIR "${BOOTLOADER_BUILD_DIR}"
-    CMAKE_ARGS
-        "-DCMAKE_TOOLCHAIN_FILE:FILEPATH=${bootloadermpc_SOURCE_DIR}/cmake/clang-powerpc.cmake"
-        "-DE200_LLVM_BIN_DIR:PATH=${E200_LLVM_BIN_DIR}"
-        "-DMPC_BOARD:STRING=E78"
-    BUILD_ALWAYS TRUE
-    BUILD_BYPRODUCTS "${BOOTLOADER_BIN}"
-    INSTALL_COMMAND ""
-)
+include(cmake/BootloaderMPC.cmake)
 
 FetchContent_GetProperties(EmbeddedIOServices)
 set(EmbeddedIOServicesHardwareAbstraction_Path "${embeddedioservices_SOURCE_DIR}/HardwareAbstractions/MPC5xxx")
@@ -104,11 +81,16 @@ set(FULL_FLASH_IMAGE_SCRIPT "${CMAKE_SOURCE_DIR}/tools/build_full_flash_image.sh
 set(E78_BOOTLOADER_BIN_FILE "${CMAKE_CURRENT_BINARY_DIR}/${MPC5566_IMAGE_BASENAME}-Bootloader.bin")
 set(FULL_FLASH_BIN_FILE "${CMAKE_CURRENT_BINARY_DIR}/${MPC5566_IMAGE_BASENAME}-Full.bin")
 add_custom_command(
-    OUTPUT "${E78_BOOTLOADER_BIN_FILE}" "${FULL_FLASH_BIN_FILE}"
+    OUTPUT "${E78_BOOTLOADER_BIN_FILE}"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${BOOTLOADER_BIN}" "${E78_BOOTLOADER_BIN_FILE}"
+    DEPENDS "${BOOTLOADER_BIN}"
+    VERBATIM)
+add_custom_target(e78_bootloader DEPENDS "${E78_BOOTLOADER_BIN_FILE}")
+add_custom_command(
+    OUTPUT "${FULL_FLASH_BIN_FILE}"
     COMMAND "${BASH_EXECUTABLE}" "${FULL_FLASH_IMAGE_SCRIPT}"
         "${E78_BOOTLOADER_BIN_FILE}" "${BIN_FILE}" "${FULL_FLASH_BIN_FILE}"
-    DEPENDS e78_bootloader "${BOOTLOADER_BIN}" firmware.elf "${BIN_FILE}" "${FULL_FLASH_IMAGE_SCRIPT}"
+    DEPENDS e78_bootloader "${E78_BOOTLOADER_BIN_FILE}" firmware.elf "${BIN_FILE}" "${FULL_FLASH_IMAGE_SCRIPT}"
     COMMENT "Building complete 3 MiB EFIGenie E78 flash image"
     VERBATIM)
-add_custom_target(efigenie_e78_full ALL DEPENDS "${E78_BOOTLOADER_BIN_FILE}" "${FULL_FLASH_BIN_FILE}")
+add_custom_target(efigenie_e78_full ALL DEPENDS "${FULL_FLASH_BIN_FILE}")

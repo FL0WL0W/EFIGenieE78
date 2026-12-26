@@ -4,20 +4,33 @@ Flash-resident EFIGenie application for the MPC5566/e200z6 in the E78 ECU.
 The application uses PPC32 Book E instructions and hardware SPE single-precision
 floating point. Double precision uses software helpers.
 
+## Hardware
+
+12692201 - 4 cylinder
+12668866 - 4 cylinder
+...
+
 ## Build
 
 Requirements: CMake 4.0+, GNU Make, Git, Python 3, a native C/C++17 compiler
 (Clang 18 works), Bash, and GNU coreutils. Network access is needed to
-fetch dependencies and refresh the LLVM fork. CMake fetches BootloaderMPC
-and builds its E78 target with the same compiler.
+fetch dependencies and refresh the LLVM fork. Each configure checks GitHub for
+the [latest BootloaderMPC release](https://github.com/FL0WL0W/BootloaderMPC/releases/latest)
+and prints the selected tag. CMake verifies `Bootloader-E78.bin` against the
+release's SHA-256 digest and uses `BootApi.hpp` and `boot-contract.ld` from
+the same tag.
 
 ```bash
 cmake --preset MPC5566-Flash-Release
 cmake --build --preset MPC5566-Flash-Release --parallel
 ```
 
-Normal configurations reuse FetchContent's cached dependencies. To pick up their
-latest commits, or to migrate an existing GCC build, run:
+Rerun both commands to pick up a new bootloader release. If GitHub's release
+check fails, CMake warns and reuses the last cached release when available.
+An initial download requires a successful check.
+
+Normal configurations reuse FetchContent's cached dependencies. To refresh
+dependencies that track a branch or migrate an existing GCC build, run:
 
 ```bash
 cmake --fresh --preset MPC5566-Flash-Release
@@ -53,10 +66,6 @@ stdio backed by the existing ISO-TP console. `src/MPC5xxxHeap.cpp` protects
 allocation calls from interrupts. Startup enables SPE before any compiled code,
 initializes SRAM ECC, copies initialized data, clears BSS, locks the interrupt
 cache region, runs constructors, and installs the existing interrupt vectors.
-
-Dependencies build directly from their upstream sources. FetchContent manages
-their updates through the `--fresh` workflow above; LLVM's separate source
-checkout still refreshes on every configure.
 
 ## Images
 
