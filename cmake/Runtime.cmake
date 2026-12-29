@@ -20,7 +20,7 @@ function(configure_picolibc)
     # Use the matching LLVM fork's aligned bulk copy when available. Older
     # toolchain checkouts and other cores keep Picolibc's generic implementation.
     set(ppc_memcpy "${E200_LLVM_SOURCE_DIR}/compiler-rt/lib/builtins/ppc/memcpy.S")
-    if(runtime_cpu MATCHES "^(rcpu|e200z6)$" AND EXISTS "${ppc_memcpy}")
+    if(runtime_cpu MATCHES "^(rcpu|e200z[3467])$" AND EXISTS "${ppc_memcpy}")
         set_source_files_properties("${picolibc_SOURCE_DIR}/newlib/libc/string/memcpy.c"
             TARGET_DIRECTORY c PROPERTIES HEADER_FILE_ONLY TRUE)
         target_sources(c PRIVATE "${ppc_memcpy}")
