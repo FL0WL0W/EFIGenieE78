@@ -17,6 +17,14 @@ function(configure_picolibc)
         URL_HASH SHA256=d1fc2a20f217472f8d9da084a519a25678e8d91852a41c7f3f1840d3508f7163
     )
     FetchContent_MakeAvailable(picolibc)
+    # Use the matching LLVM fork's aligned bulk copy when available. Older
+    # toolchain checkouts and other cores keep Picolibc's generic implementation.
+    set(ppc_memcpy "${E200_LLVM_SOURCE_DIR}/compiler-rt/lib/builtins/ppc/memcpy.S")
+    if(runtime_cpu MATCHES "^(rcpu|e200z6)$" AND EXISTS "${ppc_memcpy}")
+        set_source_files_properties("${picolibc_SOURCE_DIR}/newlib/libc/string/memcpy.c"
+            TARGET_DIRECTORY c PROPERTIES HEADER_FILE_ONLY TRUE)
+        target_sources(c PRIVATE "${ppc_memcpy}")
+    endif()
     # Clang accepts the PowerPC return instruction without its prediction suffix.
     set(setjmp "${picolibc_SOURCE_DIR}/newlib/libc/machine/powerpc/setjmp.S")
     file(READ "${setjmp}" original)
@@ -26,7 +34,6 @@ function(configure_picolibc)
     endif()
     set(picolibc_headers "${picolibc_BINARY_DIR}/picolibc" PARENT_SCOPE)
 endfunction()
-configure_picolibc()
 
 # Use the last -mcpu option, just as Clang does. Configuration flags follow
 # the common C flags on the compiler command line.
@@ -41,6 +48,7 @@ endforeach()
 if(NOT runtime_cpu)
     message(FATAL_ERROR "Set -mcpu=<e200 core> in the C compiler flags to select the target runtimes.")
 endif()
+configure_picolibc()
 
 # Always build the target runtimes from the same sources as the compiler.
 set(runtime_args
