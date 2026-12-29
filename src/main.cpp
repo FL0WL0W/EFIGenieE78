@@ -67,7 +67,7 @@ extern "C" int write(int file, const void* data, std::size_t length)
 
 extern uint32_t _config;
 OperationFactory _operationFactory;
-GeneratorMap<Variable> _variableMap;
+VariableMap _variableMap;
 ServiceRegistry _serviceRegistry;
 EngineMain<&_operationFactory, &_variableMap, &_serviceRegistry> _engineMain;
 
