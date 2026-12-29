@@ -199,6 +199,7 @@ namespace E78
 	{
 		// we don't need a calibrated timer for the watchdog stuff
 		E78ServiceTimer.ScheduleTask(&_serviceWatchdogTask, E78ServiceTimer.GetTick());
+		MPCAnalogService.Initialize();
 		Delphi28046304.RequestIdentification(
 			[this](const std::uint16_t*, std::size_t) {
 				ContinueAfterFirstIdentification();

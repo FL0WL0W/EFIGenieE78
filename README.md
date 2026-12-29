@@ -67,6 +67,25 @@ allocation calls from interrupts. Startup enables SPE before any compiled code,
 initializes SRAM ECC, copies initialized data, clears BSS, locks the interrupt
 cache region, runs constructors, and installs the existing interrupt vectors.
 
+## Analog sampling
+
+`E78System::Initialize()` calls `MPCAnalogService.Initialize()` after scheduling
+the watchdog task and before the engine configuration initializes any pins.
+
+`InitPin()` takes one initial reading and adds the channel to a continuous
+eQADC scan. Repeated initialization of the same pin is harmless. Direct and
+external-mux inputs use separate scans. The driver reserves FIFO 3 for setup,
+FIFOs 4 and 5 for scanning, and eDMA channels 8 through 11. `Read()` returns
+the latest voltage without waiting for a conversion. Uninitialized channels
+and detected scan faults return zero.
+
+`Operation_Record<float>` takes a period in seconds. Zero samples on each
+`Execute()`. A positive interval of at least one timer tick samples from the
+timer callback even between main-loop iterations. Use interrupt-safe sample
+operations. Late callbacks skip missed periods and keep the original phase.
+The timestamp records when the timer read the value. Choose a period longer
+than a complete scan of the relevant converter to avoid duplicate readings.
+
 ## Images
 
 Outputs are written into the current build directory. For the supplied preset:
