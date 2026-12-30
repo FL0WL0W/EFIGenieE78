@@ -17,3 +17,16 @@ target_include_directories(E78IntegrationTests PRIVATE "${root}/include" "${root
 target_link_libraries(E78IntegrationTests PRIVATE EFIGenie)
 target_compile_options(E78IntegrationTests PRIVATE -UNDEBUG)
 add_test(NAME E78IntegrationTests COMMAND E78IntegrationTests)
+
+set(mpc "${root}/libs/EmbeddedIOServices/HardwareAbstractions/MPC5xxx")
+foreach(test IN ITEMS E78ServiceRouterTests E78ETPUTests ETPUPulseTests)
+    add_executable(${test} ${test}.cpp)
+    target_include_directories(${test} PRIVATE "${root}/include" "${mpc}/include" "${mpc}/src"
+        "${root}/libs/OperationArchitecture/test/include")
+    target_link_libraries(${test} PRIVATE EFIGenie)
+    target_compile_options(${test} PRIVATE -UNDEBUG)
+    add_test(NAME ${test} COMMAND ${test})
+endforeach()
+target_sources(E78ServiceRouterTests PRIVATE "${root}/src/E78AnalogService.cpp"
+    "${root}/src/E78DigitalService.cpp" "${root}/src/Delphi28046304Device.cpp")
+target_sources(E78ETPUTests PRIVATE "${root}/src/E78DigitalService.cpp")

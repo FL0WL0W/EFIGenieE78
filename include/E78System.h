@@ -2,11 +2,14 @@
 #define E78SYSTEM_H
 
 #include "Delphi28046304Device.h"
-#include "DelphiDSIDigitalService.h"
+#include "DelphiDSI.h"
 #include "E78DigitalService.h"
 #include "E78AnalogService.h"
 #include "ICommunicationService.h"
 #include "MPC5xxxDigitalService.h"
+#include "MPC5xxxETPUService.h"
+#include "MPC5xxxETPUDigitalService.h"
+#include "MPC5xxxETPUPwmService.h"
 #include "MPC5xxxAnalogService.h"
 #include "MPC5xxxFlexCAN2Service.h"
 #include "MPC5xxxSPIService.h"
@@ -38,7 +41,11 @@ namespace E78
 		MPC5xxx::MPC5xxxEMIOSTimerService TimerService;
 		MPC5xxx::MPC5xxxEMIOSTimerService E78ServiceTimer;
 		MPC5xxx::MPC5xxxDigitalService MPCDigitalService;
-		MPC5xxx::DelphiDSIDigitalService DelphiDigitalOutputService;
+		MPC5xxx::MPC5xxxETPUService ETPUService;
+		MPC5xxx::MPC5xxxETPUDigitalService ETPUDigitalService{ETPUService};
+		MPC5xxx::MPC5xxxETPUPwmService ETPUPwmService{ETPUService};
+		E78PwmService PwmService{E78PwmPinMapper{ETPUPwmService}};
+		MPC5xxx::DelphiDSI DSI;
 		ON20845_007Device ON20845;
 		MPMDevice MPM;
 		Delphi28046304Device Delphi28046304;
@@ -48,7 +55,7 @@ namespace E78
 
 		E78System();
 
-		void Initialize();
+		bool Initialize();
 		void ServiceWatchdogs();
 	};
 }

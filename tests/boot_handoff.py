@@ -13,6 +13,7 @@ SRAM = 0x40000000
 FLASH = 0xc3f88000
 BIUCR = FLASH + 0x1c
 CAN = 0xfffc0000
+ETPU = 0xc3fc0000
 symbols = check_output(['nm', '-C', BUILD / 'firmware.elf'], text=True).splitlines()
 
 
@@ -105,6 +106,36 @@ def check():
     for method, hz in [('GetExternalCrystalFrequency', 8000000), ('SystemClockHz', 128000000),
                        ('PeripheralClockHz', 128000000)]:
         assert call('BootClockService::' + method + 'Implementation()', clocks) == hz
+
+    # MPC5566 RM 18.4.3 and 18.4.4. Channel accesses and time base writes
+    # fault with MDIS set. Model a short delay before STF follows MDIS.
+    engines = (ETPU + 0x14, ETPU + 0x18)
+    stopped = dict.fromkeys(engines, False)
+    mdis = 1 << 30
+    stf = 1 << 28
+
+    def engine_status(cpu, access, reg, size, value, ctx):
+        if reg in engines:
+            ecr = read(reg)
+            store(reg, (ecr & ~stf) | (stf if stopped[reg] else 0))
+            stopped[reg] = bool(ecr & mdis)
+
+    def check_etpu_write(cpu, access, reg, size, value, ctx):
+        offset = reg - ETPU
+        if 0x400 <= offset < 0x600 or 0x20 <= offset < 0x30:
+            engine = engines[0]
+        elif 0x800 <= offset < 0xa00 or 0x40 <= offset < 0x50:
+            engine = engines[1]
+        else:
+            return
+        assert not stopped[engine] and not (read(engine) & (mdis | stf)), f'eTPU stopped during write to {reg:#x}'
+
+    cpu.mem_map(ETPU, 0x14000)
+    store(ETPU, 7 << 16)  # 16 KiB shared code memory
+    cpu.hook_add(UC_HOOK_MEM_READ, engine_status, begin=engines[0], end=engines[1] + 3)
+    cpu.hook_add(UC_HOOK_MEM_WRITE, check_etpu_write, begin=ETPU, end=ETPU + 0xfff)
+    assert call('MPC5xxxETPUService::Initialize()') == 1
+    assert read(ETPU) & 1  # global time bases running
 
     # Simulate completion with and without PEG for doubleword writes and erases.
     for success in (True, False):

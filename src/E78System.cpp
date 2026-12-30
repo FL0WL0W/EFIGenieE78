@@ -131,22 +131,20 @@ namespace E78
 		  TimerService(22U, 4U),
 		  E78ServiceTimer(23U, 2U),
 		  MPCDigitalService(5U),
-		  DelphiDigitalOutputService(
+		  DSI(
 			  &DSPI_A,
 			  &DSPI_C,
 			  0x113F0C01U,
 			  0x913F0C01U,
 			  0x22003341U,
 			  0x7A003341U,
-			  0x94080001U,
-			  0x001FFFFFU,
-			  0U),
+			  0x94000001U), // TXSS=0, serialize eTPU outputs
 		  ON20845(_on20845SPI),
 		  MPM(_mpmSPI),
 		  Delphi28046304(_delphi28046304SPI),
 		  DigitalService(E78DigitalPinMapper{
 			  MPCDigitalService,
-			  DelphiDigitalOutputService,
+			  ETPUDigitalService,
 			  Delphi28046304}),
 		  MPCAnalogService(EQADC),
 		  AnalogService(E78AnalogPinMapper{MPCAnalogService})
@@ -185,8 +183,32 @@ namespace E78
 		MPM.InitializeNormalMode();
 	}
 
-	void E78System::Initialize()
+	bool E78System::Initialize()
 	{
+		if (!ETPUService.Synchronize(TimerService)) return false;
+		// A17 and B28 have no DSI routes in use. Check their primary
+		// and alternate pads are disconnected before the internal test.
+		if (SIU.PCR[119].B.PA == 2 || SIU.PCR[131].B.PA == 1 || SIU.PCR[131].B.PA == 3 ||
+			SIU.PCR[175].B.PA == 1 || SIU.PCR[159].B.PA == 2 ||
+			!ETPUService.TestPulse(17) || !ETPUService.TestPulse(32 + 28)) return false;
+
+		// Set all levels before enabling direct pads or starting DSPI.
+		// DSI uses internal signals. Leave the corresponding pads alone.
+		for (unsigned bit = 0; bit < 21; ++bit)
+			if (!ETPUService.Write(DSIChannel(bit), false)) return false;
+		for (unsigned i = 0; i < 8; ++i)
+			if (!ETPUService.Write(18 + i, false) || !ETPUService.Write(52 + i, false)) return false;
+		if (!ETPUService.Write(29, false) || !ETPUService.Write(51, false) ||
+			!ETPUService.Write(41, false)) return false;
+		SIU.PCR[143].R = 0x0610U; // A29
+		SIU.PCR[166].R = 0x0604U; // B19
+		SIU.PCR[156].R = 0x0604U; // B9
+		for (unsigned i = 0; i < 8; ++i)
+		{
+			SIU.PCR[132 + i].R = 0x0604U; // A18..25
+			SIU.PCR[167 + i].R = 0x0604U; // B20..27
+		}
+
 		// we don't need a calibrated timer for the watchdog stuff
 		E78ServiceTimer.ScheduleTask(&_serviceWatchdogTask, E78ServiceTimer.GetTick());
 		MPCAnalogService.Initialize();
@@ -196,6 +218,7 @@ namespace E78
 			});
 		// calibrate the main timer
 		TimerService.Calibrate();
+		return true;
 	}
 
 	void E78System::ContinueAfterFirstIdentification()
@@ -210,7 +233,7 @@ namespace E78
 	{
 		// Stock starts the 21-bit DSI chain only after both identification
 		// transactions have completed.
-		DelphiDigitalOutputService.Start();
+		DSI.Start();
 		Delphi28046304.SendRevision4Configuration(
 			[this](const std::uint16_t*, std::size_t) {
 				ContinueAfterConfiguration();

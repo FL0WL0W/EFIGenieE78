@@ -84,6 +84,48 @@ After building the release preset, run `python3 tests/boot_handoff.py` with
 Unicorn 2.1 and GNU nm to check the combined image, clock handoff, peripheral
 initialization and tune flash control sequence in emulation.
 
+## eTPU outputs
+
+The E78 uses the existing ignition and injection IDs (40006 and 40007).
+Each scheduler requires a single push-pull DigitalPinWrite child (20007).
+Polarity comes from its normal-on flag. The firmware rejects unsupported
+children, unmapped channels and duplicate scheduler claims during tune load.
+Boards without an eTPU service retain their existing timer operations.
+
+| Connector outputs | eTPU channels |
+| --- | --- |
+| X2-2 through X2-9 | A18–A25, in order |
+| X2-1, 17, 33, 53, 54, 34, 18, 55 | B20–B27, in order |
+| X1-27, X1-50, X3-17 | A29, B19, B9 |
+| DSI bits 0–15 | A12–A15 followed by A0–A11 via DSPI-C |
+| DSI bits 16–20 | B15–B11 via DSPI-A |
+
+The [MPC5566 reference manual](https://www.nxp.com/docs/pcn_attachments/15160_MPC5566RM.pdf)
+gives the serialization mapping in tables 2-4 and 2-7. The connector map in
+`src/E78DigitalService.cpp` describes signal routing only. The editor must
+limit each scheduler to suitable driver circuits populated on the board.
+Relay and oxygen sensor heater routes are not injector drivers. X1-52 and
+X1-53 remain GPIO because B12 and A0 are in use by DSI. Input interrupts
+cannot take over an eTPU channel already in use as an output.
+
+The shared loader adds a pulse function in slot 3 of the bundled Set 1
+image. At 128 MHz the two TCR1 counters run at 8 MHz. Each counter is
+synchronized to the main timer separately. The half-wrap scheduling
+window is about 1.05 s. The scheduler retries distant targets on subsequent
+loops. A late start uses a greater-or-equal match. Injection duration and
+ignition dwell bounds use the captured start. Each pulse has a hardware
+closing deadline, including a renewable deadline at continuous duty.
+The CPU schedules the next pulse after closure, so a gap shorter than a
+loop can delay the next start. Capture times refer to eTPU edges. DSI
+serialization and driver delays occur downstream. PWM readback reports
+configured output timing. PWM input capture is not provided by this router.
+
+Startup checks both engines with the pads disconnected on A17 and B28,
+then initializes outputs low before enabling their pads or starting DSI.
+The check exercises both matches and capture timing. Verify direct and
+serialized waveforms, polarity, dwell limits, high duty and loss of sync on
+an isolated bench with dummy loads before connecting coils or injectors.
+
 ## Analog sampling
 
 `E78System::Initialize()` calls `MPCAnalogService.Initialize()` after scheduling

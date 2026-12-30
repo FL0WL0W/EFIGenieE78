@@ -21,6 +21,13 @@ using namespace OperationArchitecture;
 
 namespace
 {
+	template<class Base, MPC5xxx::IETPUService *const &service>
+	struct E78Services : Base
+	{
+		static constexpr MPC5xxx::IETPUService *const &ETPUService = service;
+		static uint16_t ETPUChannel(uint16_t pin) { return E78::ETPUChannel(pin); }
+	};
+
 	// Register the rates supplied by BootloaderMPC before any peripheral
 	// constructors run. On MPC5566 the peripheral and system clocks match.
 	class BootClockService final : public MPC5xxxSystemClockService
@@ -254,7 +261,10 @@ extern "C" int main()
 	extern unsigned char __STATE_START[], __STATE_END[];
 	static Interpreter interpreter(__STATE_START,
 	    reinterpret_cast<uintptr_t>(__STATE_END) - reinterpret_cast<uintptr_t>(__STATE_START));
-	using Services = EmbeddedIOOperationServices<&interpreter, timerService, digitalService, analogService, canService>;
+	static constexpr IPwmService *pwmService = &system.PwmService;
+	static constexpr IETPUService *etpuService = &system.ETPUService;
+	using Services = E78Services<EmbeddedIOOperationServices<&interpreter, timerService,
+		digitalService, analogService, canService, pwmService>, etpuService>;
 	boot->publishProgress(++progress);
 
 	SIU.PCR[83U].R = 0x060CU; // CAN-A transmit
@@ -276,7 +286,11 @@ extern "C" int main()
 	// the system, CAN transport, and diagnostic console are all ready.
 	asm volatile("wrteei 1\n\tisync" ::: "memory");
 
-	system.Initialize();
+	if (!system.Initialize())
+	{
+		std::puts("[E78] eTPU initialization failed");
+		return 1;
+	}
 	boot->publishProgress(++progress);
 
 	ICommunicationService* const isotp = canService->GetISOTPService(
@@ -340,6 +354,7 @@ extern "C" int main()
 	auto stopTune = [] {
 		PauseCAN guard;
 		engine.Stop();
+		system.ETPUService.StopPWM();
 		return true;
 	};
 	auto startTune = [] {

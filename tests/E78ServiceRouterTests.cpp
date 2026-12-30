@@ -73,59 +73,59 @@ namespace
     };
     constexpr DigitalMapping outputMap[] = {
         {114, 191, 0},
-        {127, 143, 0},
+        {127, 29, 1},
         {128, 197, 0},
         {140, 180, 0},
         {141, 185, 0},
         {147, 196, 0},
-        {150, 166, 0},
+        {150, 51, 1},
         {151, 10, 2},
         {152, 159, 0},
         {153, 114, 0},
         {154, 9, 2},
         {155, 199, 0},
         {156, 11, 2},
-        {201, 167, 0},
-        {202, 132, 0},
-        {203, 133, 0},
-        {204, 134, 0},
-        {205, 135, 0},
-        {206, 136, 0},
-        {207, 137, 0},
-        {208, 138, 0},
-        {209, 139, 0},
-        {210, 12, 1},
-        {211, 13, 1},
-        {212, 14, 1},
-        {214, 6, 1},
+        {201, 52, 1},
+        {202, 18, 1},
+        {203, 19, 1},
+        {204, 20, 1},
+        {205, 21, 1},
+        {206, 22, 1},
+        {207, 23, 1},
+        {208, 24, 1},
+        {209, 25, 1},
+        {210, 8, 1},
+        {211, 9, 1},
+        {212, 10, 1},
+        {214, 2, 1},
         {215, 187, 0},
         {216, 188, 0},
-        {217, 168, 0},
-        {218, 173, 0},
-        {232, 15, 1},
-        {233, 169, 0},
-        {234, 172, 0},
-        {252, 1, 1},
-        {253, 170, 0},
-        {254, 171, 0},
-        {255, 174, 0},
-        {272, 0, 1},
-        {303, 19, 1},
-        {304, 17, 1},
-        {305, 18, 1},
-        {306, 16, 1},
+        {217, 53, 1},
+        {218, 58, 1},
+        {232, 11, 1},
+        {233, 54, 1},
+        {234, 57, 1},
+        {252, 13, 1},
+        {253, 55, 1},
+        {254, 56, 1},
+        {255, 59, 1},
+        {272, 12, 1},
+        {303, 44, 1},
+        {304, 46, 1},
+        {305, 45, 1},
+        {306, 47, 1},
         {307, 101, 0},
-        {308, 10, 1},
-        {309, 11, 1},
-        {310, 8, 1},
-        {311, 4, 1},
-        {312, 9, 1},
-        {313, 7, 1},
-        {314, 20, 1},
-        {315, 5, 1},
-        {316, 3, 1},
-        {317, 156, 0},
-        {332, 2, 1},
+        {308, 6, 1},
+        {309, 7, 1},
+        {310, 4, 1},
+        {311, 0, 1},
+        {312, 5, 1},
+        {313, 3, 1},
+        {314, 43, 1},
+        {315, 1, 1},
+        {316, 15, 1},
+        {317, 41, 1},
+        {332, 14, 1},
     };
     struct AnalogMapping { analogpin_t connector, hardware; };
     constexpr AnalogMapping analogMap[] = {
@@ -165,9 +165,9 @@ namespace
 
     void TestDigitalRouting()
     {
-        DigitalRecorder mcu, dsi, delphi;
-        DigitalRecorder* backends[] = {&mcu, &dsi, &delphi};
-        E78DigitalPinMapper mapper{mcu, dsi, delphi};
+        DigitalRecorder mcu, etpu, delphi;
+        DigitalRecorder* backends[] = {&mcu, &etpu, &delphi};
+        E78DigitalPinMapper mapper{mcu, etpu, delphi};
         E78DigitalService digital(mapper);
         for (const auto& entry : inputMap)
         {
@@ -187,8 +187,14 @@ namespace
             assert(mcu.pin == entry.hardware && !mcu.callback);
             assert(mcu.calls == before + 4);
         }
+        bool used[64]{};
         for (const auto& entry : outputMap)
         {
+            if (entry.backend == 1)
+            {
+                assert(entry.hardware < 64 && !used[entry.hardware]);
+                used[entry.hardware] = true;
+            }
             const auto route = mapper(entry.connector, PinAccess::Output);
             auto& backend = *backends[entry.backend];
             assert(route.service == &backend && route.pin == entry.hardware);
@@ -209,23 +215,23 @@ namespace
         }
         for (digitalpin_t pin : {digitalpin_t(0), digitalpin_t(42), digitalpin_t(999), digitalpin_t(0xFFFF)})
         {
-            const auto before = mcu.calls + dsi.calls + delphi.calls;
+            const auto before = mcu.calls + etpu.calls + delphi.calls;
             digital.InitPin(pin, In);
             digital.InitPin(pin, Out);
             assert(!digital.Read(pin));
             digital.Write(pin, true);
             digital.AttachInterrupt(pin, [] {});
             digital.DetachInterrupt(pin);
-            assert(mcu.calls + dsi.calls + delphi.calls == before);
+            assert(mcu.calls + etpu.calls + delphi.calls == before);
         }
-        const auto before = mcu.calls + dsi.calls + delphi.calls;
+        const auto before = mcu.calls + etpu.calls + delphi.calls;
         for (digitalpin_t outputOnly : {digitalpin_t(151), digitalpin_t(154), digitalpin_t(156)})
         {
             digital.InitPin(outputOnly, In);
             digital.AttachInterrupt(outputOnly, [] {});
             digital.DetachInterrupt(outputOnly);
         }
-        assert(mcu.calls + dsi.calls + delphi.calls == before);
+        assert(mcu.calls + etpu.calls + delphi.calls == before);
     }
 
     void TestAnalogRouting()
@@ -251,10 +257,10 @@ namespace
 
     void TestDelphiOutputIntegration()
     {
-        DigitalRecorder mcu, dsi;
+        DigitalRecorder mcu, etpu;
         SPIRecorder spi;
         Delphi28046304Device device(spi);
-        E78DigitalService digital(E78DigitalPinMapper{mcu, dsi, device});
+        E78DigitalService digital(E78DigitalPinMapper{mcu, etpu, device});
         constexpr digitalpin_t connector[] = {151, 154, 156};
         constexpr std::uint8_t bit[] = {10, 9, 11};
         for (unsigned i = 0; i < 3; ++i)
@@ -274,7 +280,7 @@ namespace
         assert(device.ReadDiscreteOutput(10) && device.ReadDiscreteOutput(11));
         digital.AttachInterrupt(154, [] { assert(false); });
         digital.DetachInterrupt(154);
-        assert(mcu.calls == 0 && dsi.calls == 0);
+        assert(mcu.calls == 0 && etpu.calls == 0);
         // Writes only update the existing cache; the watchdog owns SPI submission.
         assert(spi.calls == 0);
     }
