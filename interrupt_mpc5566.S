@@ -153,6 +153,46 @@ Default_Handler:
     .set \name, Default_Handler
 .endm
 
+/*
+ * Stage independent loads before their consumers on the e200z6. The saved
+ * GPRs are still on the stack, so r3-r6 are scratch. Leave CR in r0 until
+ * the caller has finished any return-path comparisons.
+ */
+.macro restore_special_registers
+    lwz     3, LR_OFFSET(1)
+    lwz     4, CTR_OFFSET(1)
+    lwz     0, CR_OFFSET(1)
+    lwz     5, XER_OFFSET(1)
+    lwz     6, SPEFSCR_OFFSET(1)
+    mtlr    3
+    mtctr   4
+    mtxer   5
+    mtspr   SPEFSCR, 6
+.endm
+
+.macro restore_r4_to_r12
+    lwz     4, R4_OFFSET(1)
+    lwz     5, R5_OFFSET(1)
+    lwz     6, R6_OFFSET(1)
+    lwz     7, R7_OFFSET(1)
+    lwz     8, R8_OFFSET(1)
+    lwz     9, R9_OFFSET(1)
+    lwz     10,R10_OFFSET(1)
+    lwz     11,R11_OFFSET(1)
+    lwz     12,R12_OFFSET(1)
+.endm
+
+/* Only r0 and r3 are still available. Restore both before releasing the frame. */
+.macro restore_return_state pc_spr, msr_spr
+    lwz     3, SRR0_OFFSET(1)
+    lwz     0, SRR1_OFFSET(1)
+    mtspr   \pc_spr, 3
+    lwz     3, R3_OFFSET(1)
+    mtspr   \msr_spr, 0
+    lwz     0, ORIGINAL_R0_OFFSET(1)
+    addi    1, 1, INTERRUPT_FRAME_SIZE
+.endm
+
 .section .interrupt_hot, "ax"
 .balign 0x20
 CommonInterruptEntry:
@@ -206,40 +246,17 @@ CommonInterruptContextSaved:
     bctrl
 
     mbar
-    
-    lwz     4, R4_OFFSET(1)
-    lwz     5, R5_OFFSET(1)
-    lwz     6, R6_OFFSET(1)
-    lwz     7, R7_OFFSET(1)
-    lwz     8, R8_OFFSET(1)
-    lwz     9, R9_OFFSET(1)
-    lwz     10,R10_OFFSET(1)
-    lwz     11,R11_OFFSET(1)
-    lwz     12,R12_OFFSET(1)
-    lwz     3, LR_OFFSET(1)
-    mtlr    3
-    lwz     3, CTR_OFFSET(1)
-    mtctr   3
-    lwz     3, CR_OFFSET(1)
-    mtcr    3
-    lwz     3, XER_OFFSET(1)
-    mtxer   3
-    lwz     3, SPEFSCR_OFFSET(1)
-    mtspr   SPEFSCR, 3
+    restore_special_registers
+    mtcr    0
+    restore_r4_to_r12
 
     wrteei  0
-    
-	lis   3,0xFFF4
-	ori   3,3,0x8018
-	li    0,0
-	stw   0,0(3)       /* INTC.EOIR = 0 */
-    lwz     3, SRR0_OFFSET(1)
-    mtsrr0  3
-    lwz     3, SRR1_OFFSET(1)
-    mtsrr1  3
-    lwz     3, R3_OFFSET(1)
-    lwz     0, 0(1)
-    addi    1, 1, INTERRUPT_FRAME_SIZE
+
+    lis     3, 0xFFF4
+    ori     3, 3, 0x8018
+    li      0, 0
+    stw     0, 0(3)               /* INTC.EOIR = 0 */
+    restore_return_state 26, 27   /* SRR0, SRR1 */
     rfi
 
 /*
@@ -313,63 +330,28 @@ CommonCoreExceptionBody:
     mbar
     wrteei  0
 
-    lwz     4, R4_OFFSET(1)
-    lwz     5, R5_OFFSET(1)
-    lwz     6, R6_OFFSET(1)
-    lwz     7, R7_OFFSET(1)
-    lwz     8, R8_OFFSET(1)
-    lwz     9, R9_OFFSET(1)
-    lwz     10,R10_OFFSET(1)
-    lwz     11,R11_OFFSET(1)
-    lwz     12,R12_OFFSET(1)
-    lwz     3, LR_OFFSET(1)
-    mtlr    3
-    lwz     3, CTR_OFFSET(1)
-    mtctr   3
-    lwz     3, XER_OFFSET(1)
-    mtxer   3
-    lwz     3, SPEFSCR_OFFSET(1)
-    mtspr   SPEFSCR, 3
-
+    restore_special_registers
     lwz     3, RETURN_KIND_OFFSET(1)
+    restore_r4_to_r12
+
+    /* Select the return path before restoring the interrupted CR from r0. */
     cmpwi   3, 1
     beq     .LCoreReturnCritical
     cmpwi   3, 2
     beq     .LCoreReturnDebug
 .LCoreReturnNormal:
-    lwz     3, CR_OFFSET(1)
-    mtcr    3
-    lwz     3, SRR0_OFFSET(1)
-    mtspr   26, 3                  /* SRR0 */
-    lwz     3, SRR1_OFFSET(1)
-    mtspr   27, 3                  /* SRR1 */
-    lwz     3, R3_OFFSET(1)
-    lwz     0, ORIGINAL_R0_OFFSET(1)
-    addi    1, 1, INTERRUPT_FRAME_SIZE
+    mtcr    0
+    restore_return_state 26, 27   /* SRR0, SRR1 */
     rfi
 
 .LCoreReturnCritical:
-    lwz     3, CR_OFFSET(1)
-    mtcr    3
-    lwz     3, SRR0_OFFSET(1)
-    mtspr   58, 3                  /* CSRR0 */
-    lwz     3, SRR1_OFFSET(1)
-    mtspr   59, 3                  /* CSRR1 */
-    lwz     3, R3_OFFSET(1)
-    lwz     0, ORIGINAL_R0_OFFSET(1)
-    addi    1, 1, INTERRUPT_FRAME_SIZE
+    mtcr    0
+    restore_return_state 58, 59   /* CSRR0, CSRR1 */
     rfci
 
 .LCoreReturnDebug:
-    lwz     3, CR_OFFSET(1)
-    mtcr    3
-    lwz     3, SRR0_OFFSET(1)
-    mtspr   574, 3                 /* DSRR0 */
-    lwz     3, SRR1_OFFSET(1)
-    mtspr   575, 3                 /* DSRR1 */
-    lwz     3, R3_OFFSET(1)
-    lwz     0, ORIGINAL_R0_OFFSET(1)
-    addi    1, 1, INTERRUPT_FRAME_SIZE
+    mtcr    0
+    restore_return_state 574, 575 /* DSRR0, DSRR1 */
     rfdi
 
 .macro core_exception_wrapper vector, body, entry=CommonCoreExceptionEntry
@@ -635,39 +617,17 @@ CoreDecrementerVector:
     mbar
     wrteei  0
 
-    lwz     4, R4_OFFSET(1)
-    lwz     5, R5_OFFSET(1)
-    lwz     6, R6_OFFSET(1)
-    lwz     7, R7_OFFSET(1)
-    lwz     8, R8_OFFSET(1)
-    lwz     9, R9_OFFSET(1)
-    lwz     10,R10_OFFSET(1)
-    lwz     11,R11_OFFSET(1)
-    lwz     12,R12_OFFSET(1)
-    lwz     3, LR_OFFSET(1)
-    mtlr    3
-    lwz     3, CTR_OFFSET(1)
-    mtctr   3
-    lwz     3, XER_OFFSET(1)
-    mtxer   3
-    lwz     3, SPEFSCR_OFFSET(1)
-    mtspr   SPEFSCR, 3
+    restore_special_registers
+    mtcr    0
+    lwz     0, PREVIOUS_CPR_OFFSET(1)
+    restore_r4_to_r12
 
     lis     3, 0xFFF4
     ori     3, 3, 0x8000
-    lwz     0, PREVIOUS_CPR_OFFSET(1)
     stw     0, 0x08(3)
     mbar
 
-    lwz     3, CR_OFFSET(1)
-    mtcr    3
-    lwz     3, SRR0_OFFSET(1)
-    mtspr   26, 3                  /* SRR0 */
-    lwz     3, SRR1_OFFSET(1)
-    mtspr   27, 3                  /* SRR1 */
-    lwz     3, R3_OFFSET(1)
-    lwz     0, ORIGINAL_R0_OFFSET(1)
-    addi    1, 1, INTERRUPT_FRAME_SIZE
+    restore_return_state 26, 27   /* SRR0, SRR1 */
     rfi
 .size CoreDecrementerVector, .-CoreDecrementerVector
 core_exception_wrapper CoreFixedIntervalTimerVector, FixedIntervalTimer_Handler
