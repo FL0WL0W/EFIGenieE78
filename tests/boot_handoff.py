@@ -137,6 +137,22 @@ def check():
     assert call('MPC5xxxETPUService::Initialize()') == 1
     assert read(ETPU) & 1  # global time bases running
 
+    # Verify the loaded Set 1 GPIO transition entries on the actual target
+    # image. Both edges save Capture1 before the original thread raises IRQ.
+    def instruction(word):
+        return read(ETPU + 0x10000 + word * 4)
+
+    assert instruction(4) == 0x41014100  # GPIO outputs unchanged
+    assert instruction(2) == 0x41064104  # either-edge init unchanged
+    capture = instruction(6) & 0x3fff
+    for word in (6, 7, 14):
+        assert instruction(word) == (0x4000 | capture) * 0x10001
+    assert instruction(capture) == 0x7ffe7fff      # P = ERT_A
+    assert instruction(capture + 1) == 0xcffffa84  # frame[4] = P
+    assert instruction(capture + 2) == 0xf7c0245f  # jump to GPIO transition at 0x122
+    assert instruction(0x122) == 0xf7e0235f
+    assert instruction(0x123) == 0x7fefffff       # clear transition latch
+
     # Simulate completion with and without PEG for doubleword writes and erases.
     for success in (True, False):
         for data in (SRAM + 0x4000, 0):

@@ -22,7 +22,7 @@ namespace E78
 
         case 231U: return {&mcu, 116U}; // X2-31 Oil-pressure switch
         case 245U: return {&mcu, 177U}; // X2-45 SENT1 signal
-        case 256U: return {&mcu, 146U}; // X2-56 Crankshaft signal
+        case 256U: return {&mcu, 147U}; // X2-56 Crankshaft signal (eTPU B0)
         case 257U: return {&mcu, 149U}; // X2-57 Exhaust camshaft signal
         case 259U: return {&mcu, 151U}; // X2-59
         case 260U: return {&mcu, 148U}; // X2-60 Intake camshaft signal

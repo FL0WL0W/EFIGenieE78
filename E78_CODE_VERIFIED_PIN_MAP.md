@@ -98,7 +98,7 @@ muxed but has no corresponding active channel object.
 
 | SIU pad(s) | eTPU channel(s) | Code-supported role | Confidence |
 |---:|---|---|---|
-| 147 | B0 | Main engine-position input; owns the large crank/position state machine | Crank input: strong inference |
+| 147 | B0 | Main engine-position input; owns the large crank/position state machine | X2-56 crank signal, wiring confirmed by owner |
 | 148–151 | B1–B4 | Four position-sensor channel objects consumed by the same subsystem | Cam inputs: strong inference |
 | 152–157 | B5–B10 | Six initialized pulse/frequency measurement inputs | Confirmed function; unknown nets |
 | 163–166 | B16–B19 | Four initialized special-event/timing channels | Confirmed function; unknown nets |
@@ -106,7 +106,10 @@ muxed but has no corresponding active channel object.
 | 160 | B29 or GPIO160 | Runtime-muxed between eTPU-B29 and SIU GPIO with input/readback enabled | FSE enable pull-up/control; bench confirmed |
 | 177–178 | B30–B31 | Two eTPU inputs read by a shared selector helper and diagnostics | Confirmed function; unknown nets |
 | 130 | A16 or GPIO130 | Runtime-muxed GPIO input/eTPU-A16 input | Confirmed function; unknown net |
-| 146 | TCRCLKB | Selected as the eTPU-B external time-base clock pad | Mux confirmed; external use unproven |
+| 146 | TCRCLKB | Selected as the eTPU-B external time-base clock pad | Shares X2-56 with GPIO147, wiring confirmed by owner |
+
+EFIGenie routes X2-56 (pin ID 256) to GPIO147 for eTPU B0 edge capture.
+The same crank signal is available on GPIO146 via SIU IRQ6.
 
 eTPU A0–A15 and B12–B15 also have software channel objects, but their package
 pads are not routed to eTPU in this image.  They are internal timing channels,

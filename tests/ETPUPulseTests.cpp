@@ -1,4 +1,5 @@
 #include "ETPUPulse.h"
+#include "ETPUTimeBase.h"
 #include <cassert>
 #include <iterator>
 
@@ -74,6 +75,18 @@ namespace
 
 int main()
 {
+    // An edge has the same timestamp regardless of IRQ latency, including
+    // across a TCR1 wrap, a 32-bit timer wrap and a capture of exactly zero.
+    for (uint32_t offset : {0u, 1u, 0xfff123u, 0xfffffedcu})
+    {
+        for (uint32_t edge : {0u, 0x123450u, 0x0ffffff0u, 0xfffffff0u})
+        {
+            const uint32_t capture = (edge / 16 + offset) & mask;
+            for (uint32_t delay : {32u, 384u, 100000u, 0x0fffffffu})
+                assert(MPC5xxx::ETPUTimeBase::Expand(capture, offset, edge + delay) == edge);
+        }
+    }
+
     for (auto start : {1000u, 0xfffff0u, 0xffff00u})
     {
         for (auto inactive : {Low, High})
