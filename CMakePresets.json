@@ -15,7 +15,7 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_C_FLAGS_RELEASE": "-mcpu=e200z6 -O3 -DNDEBUG -Wall -Wextra",
-        "CMAKE_CXX_FLAGS_RELEASE": "-mcpu=e200z6 -O3 -DNDEBUG -Wall -Wextra -fc++-static-destructors",
+        "CMAKE_CXX_FLAGS_RELEASE": "-mcpu=e200z6 -O3 -flto=full -DNDEBUG -Wall -Wextra -fc++-static-destructors",
         "CMAKE_ASM_FLAGS_RELEASE": "-mcpu=e200z6",
         "CMAKE_EXE_LINKER_FLAGS_RELEASE": "-Wl,--gc-sections -Wl,-Map,firmware.map -T\"${sourceDir}/MPC5566_FLASH.ld\"",
         "CMAKE_CXX_EXTENSIONS": "OFF",

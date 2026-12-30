@@ -56,14 +56,14 @@ After a compiler update, clean application and target-runtime builds before
 rebuilding to avoid reusing objects from the previous compiler.
 
 `cmake/Runtime.cmake` builds Picolibc, compiler-rt, libc++, and libc++abi from
-source. The C++ runtimes always use full LTO. The application uses C++17 and
+source. The release build uses full LTO across the C++ application, its
+libraries, and the C++ runtimes. The application uses C++17 and
 libc++ ABI v2 without exceptions, RTTI, or threads. Global C++ destructors are
 generated and registered with Picolibc; the linker retains initialization and
 finalization sections, constructor/destructor lists, and unwind metadata in flash.
 The application's existing permanent main loop remains its normal execution path.
-Its `-mcpu=e200z6` and `-O3` flags are declared in `CMakePresets.json`.
-Application libraries are compiled without LTO so their code remains in the
-separate physical flash blocks selected by `MPC5566_FLASH.ld`.
+The release preset in `CMakePresets.json` sets `-mcpu=e200z6`, `-O3`, and
+`-flto=full` for C++ compilation and linking.
 
 `src/Runtime.cpp` supplies heap growth, terminal failure hooks, and Picolibc
 stdio backed by the existing ISO-TP console. `src/MPC5xxxHeap.cpp` protects
@@ -118,7 +118,8 @@ Outputs are written into the current build directory. For the supplied preset:
 
 Flash the full image at address zero. It places the bootloader RCHW at
 `0x4000` and the application RCHW at `0x10000`, with the application
-entry at `0x80000`. The existing library flash blocks and configuration
-region at `0x2E0000` retain their addresses. The first 128 bytes of SRAM
+entry at `0x80000`. The application and libraries share one flash region.
+The interrupt vectors remain 64 KiB aligned and configuration starts at
+`0x2E0000`. The first 128 bytes of SRAM
 hold the retained boot contract. The application uses it to report
 progress and request programming mode on UDS `10 02`.

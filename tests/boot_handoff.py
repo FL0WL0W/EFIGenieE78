@@ -38,7 +38,8 @@ def check():
     cpu.ctl_set_cpu_model(UC_CPU_PPC32_E500V2_V30)
     for base, length in [(0, 0x300000), (SRAM, 0x20000), (0xc3f80000, 0x40000), (0xfff00000, 0x100000)]:
         cpu.mem_map(base, length)
-    cpu.mem_write(0, full_image())
+    image = full_image()
+    cpu.mem_write(0, image)
 
     def store(a, value):
         cpu.mem_write(a, pack('>I', value))
@@ -87,16 +88,23 @@ def check():
     for offset in (0, 24, 28):
         saved = read(SRAM + offset)
         store(SRAM + offset, 0)
-        run(address(' T main'), address(' T abort'))
+        # Full LTO folds abort into main. Verify Halt disables interrupts and spins.
+        cpu.emu_start(address(' T main'), 0, count=10000)
+        pc = cpu.reg_read(UC_PPC_REG_PC)
+        assert read(pc - 4) == 0x7c000146 and read(pc) == 0x48000000  # wrteei 0, b .
         assert not peripherals and not writes
         store(SRAM + offset, saved)
         cpu.context_restore(context)
-    run(address(' T main'), address('E78::E78System::Initialize()'))
+    # Stop at main's explicit interrupt enable just before system.Initialize().
+    main = address(' T main')
+    run(main, image.index(pack('>II', 0x7c008146, 0x4c00012c), main))  # wrteei 1, isync
     assert {0xfff90000, 0xfff94000, 0xfff98000, 0xfff9c000, CAN} <= peripherals
     assert not writes
+    clocks = read(address('MPC5xxxSystemClockService::_instance'))
+    assert SRAM <= clocks < SRAM + 0x20000
     for method, hz in [('GetExternalCrystalFrequency', 8000000), ('SystemClockHz', 128000000),
                        ('PeripheralClockHz', 128000000)]:
-        assert call('MPC5xxxSystemClockService::' + method + '()') == hz
+        assert call('BootClockService::' + method + 'Implementation()', clocks) == hz
 
     # Simulate completion with and without PEG for doubleword writes and erases.
     for success in (True, False):
