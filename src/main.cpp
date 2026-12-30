@@ -1,5 +1,6 @@
 #include "BootApi.hpp"
 #include "MPC5xxx.h"
+#include "MPC5xxxSystemClockService.h"
 #include "E78System.h"
 #include "UDSService.h"
 #include "CircularBuffer.h"
@@ -20,6 +21,24 @@ using namespace OperationArchitecture;
 
 namespace
 {
+	// Register the rates supplied by BootloaderMPC before any peripheral
+	// constructors run. On MPC5566 the peripheral and system clocks match.
+	class BootClockService final : public MPC5xxxSystemClockService
+	{
+	public:
+		explicit BootClockService(const volatile mpc::BootApi& boot)
+			: _referenceHz(boot.referenceClockHz), _systemHz(boot.systemClockHz) {}
+
+	private:
+		const std::uint32_t _referenceHz;
+		const std::uint32_t _systemHz;
+
+		bool ReadyImplementation() const override { return _referenceHz && _systemHz; }
+		std::uint32_t GetExternalCrystalFrequencyImplementation() const override { return _referenceHz; }
+		std::uint32_t SystemClockHzImplementation() const override { return _systemHz; }
+		std::uint32_t PeripheralClockHzImplementation() const override { return _systemHz; }
+	};
+
 	void RequestProgrammingReset()
 	{
 		if (const auto* boot = mpc::GetBootApi())
@@ -77,6 +96,14 @@ namespace
 	std::uintptr_t pendingConfigAddress = 0U;
 	std::uint8_t pendingConfigData[8];
 
+	// MPC5566 requires 32-bit BIUCR writes from outside flash (RM 13.3.2.8).
+	__attribute__((section(".ramfunc"), noinline))
+	void WriteFlashControl(std::uint32_t value)
+	{
+		FLASH.BIUCR.R = value;
+		asm volatile("msync" ::: "memory");
+	}
+
 	// A null data pointer selects erase; otherwise program one ECC doubleword.
 	// Code and interrupt handlers reside outside the last RWW partition.
 	bool ConfigFlashOperation(std::uintptr_t address, const std::uint8_t* data)
@@ -85,9 +112,10 @@ namespace
 			return false;
 		const std::uint32_t savedBIUCR = FLASH.BIUCR.R;
 		const std::uint32_t savedHLR = FLASH.HLR.R;
-		FLASH.BIUCR.B.IPFEN = 0U;
-		FLASH.BIUCR.B.DPFEN = 0U;
-		asm volatile("msync" ::: "memory");
+		constexpr std::uint32_t PrefetchMask = 0xF0U; // DPFEN and IPFEN
+		constexpr std::uint32_t BufferEnable = 1U;
+		const std::uint32_t suspended = savedBIUCR & ~PrefetchMask;
+		WriteFlashControl(suspended);
 		FLASH.HLR.R = 0xB2B22222U;
 		FLASH.HLR.B.HBLOCK &= ~ConfigBlockSelect;
 		volatile std::uint32_t* const destination = reinterpret_cast<volatile std::uint32_t*>(address);
@@ -121,10 +149,11 @@ namespace
 		FLASH.HSR.R = 0U;
 		asm volatile("msync" ::: "memory");
 		FLASH.HLR.B.HBLOCK = savedHLR & 0x0FFFFFFFU;
-		FLASH.BIUCR.B.BFEN = 0U;
-		asm volatile("msync" ::: "memory");
-		FLASH.BIUCR.B.BFEN = savedBIUCR & 1U;
-		FLASH.BIUCR.R = savedBIUCR;
+		// Invalidate stale lines and restore the buffers before prefetch.
+		WriteFlashControl(suspended & ~BufferEnable);
+		if (savedBIUCR & BufferEnable)
+			WriteFlashControl(suspended);
+		WriteFlashControl(savedBIUCR);
 		// Discard cached config reads as well as the flash controller buffers.
 		const std::uintptr_t end = address + (data == nullptr ? ConfigBlockSize : 8U);
 		for (std::uintptr_t line = address & ~std::uintptr_t(31U); line < end; line += 32U)
@@ -209,8 +238,14 @@ namespace
 extern "C" int main()
 {
 	const auto* boot = mpc::GetBootApi();
+	if (!boot)
+		std::abort();
+	const BootClockService clocks(*boot);
+	if (!MPC5xxxSystemClockService::Ready())
+		std::abort();
+
 	mpc::Word progress = 0;
-	if (boot) boot->publishProgress(++progress);
+	boot->publishProgress(++progress);
 	static E78::E78System system;
 	static constexpr ITimerService *timerService = &system.TimerService;
 	static constexpr IDigitalService *digitalService = &system.DigitalService;
@@ -220,7 +255,7 @@ extern "C" int main()
 	static Interpreter interpreter(__STATE_START,
 	    reinterpret_cast<uintptr_t>(__STATE_END) - reinterpret_cast<uintptr_t>(__STATE_START));
 	using Services = EmbeddedIOOperationServices<&interpreter, timerService, digitalService, analogService, canService>;
-	if (boot) boot->publishProgress(++progress);
+	boot->publishProgress(++progress);
 
 	SIU.PCR[83U].R = 0x060CU; // CAN-A transmit
 	SIU.PCR[84U].R = 0x0500U; // CAN-A receive
@@ -242,7 +277,7 @@ extern "C" int main()
 	asm volatile("wrteei 1\n\tisync" ::: "memory");
 
 	system.Initialize();
-	if (boot) boot->publishProgress(++progress);
+	boot->publishProgress(++progress);
 
 	ICommunicationService* const isotp = canService->GetISOTPService(
 				  {0x7E0U, canBusA},
@@ -294,7 +329,7 @@ extern "C" int main()
 		udsWriteRegions,
 		sizeof(udsWriteRegions) / sizeof(udsWriteRegions[0]),
 		WriteToFlash,
-		boot ? RequestProgrammingReset : nullptr);
+		RequestProgrammingReset);
 
 	static EngineMain<&_variableMap, Services> engine;
 
@@ -322,7 +357,7 @@ extern "C" int main()
 	efiGenieCommunicationService->RegisterReceiveCallBack(queueRequest);
 
 	startTune();
-	if (boot) boot->publishProgress(++progress);
+	boot->publishProgress(++progress);
 
 	const std::uint8_t alive = 0x01U;
 	isotp->Send(&alive, 1U);
@@ -337,6 +372,6 @@ extern "C" int main()
 		}
 		efiGenieHandler.SendSubscriptions();
 		engine.Loop();
-		if (boot && (++loops & 63U) == 0U) boot->publishProgress(++progress);
+		if ((++loops & 63U) == 0U) boot->publishProgress(++progress);
 	}
 }

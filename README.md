@@ -71,6 +71,19 @@ allocation calls from interrupts. Startup enables SPE before any compiled code,
 initializes SRAM ECC, copies initialized data, clears BSS, locks the interrupt
 cache region, runs constructors, and installs the existing interrupt vectors.
 
+BootloaderMPC configures the PLL and flash interface. Version1.1 enables
+flash buffering and prefetch at 128 MHz. The application reads the reference
+and system frequencies from the boot contract before constructing the
+peripherals. Startup halts if the contract is missing or either rate is zero.
+DSPI, CAN, eMIOS, eQADC, the Delphi clock output and the interrupt cache
+remain under application control. During a tune burn, a small routine in
+SRAM suspends prefetch and restores the inherited flash settings after
+invalidating the line buffers.
+
+After building the release preset, run `python3 tests/boot_handoff.py` with
+Unicorn 2.1 and GNU nm to check the combined image, clock handoff, peripheral
+initialization and tune flash control sequence in emulation.
+
 ## Analog sampling
 
 `E78System::Initialize()` calls `MPCAnalogService.Initialize()` after scheduling

@@ -182,9 +182,16 @@ SECTIONS
 		KEEP(*(.eh_frame .eh_frame.*))
 	} > FLASH
 
-	.data : ALIGN(8)
+	/* Copy the BIUCR writer and initialized data together during startup. */
+	.ramfunc : ALIGN(8)
 	{
 		__DATA_START = .;
+		*(.ramfunc)
+		. = ALIGN(8);
+	} > SRAM AT> FLASH
+
+	.data : ALIGN(8)
+	{
 		*(.data)
 		*(.data.*)
 		*(.got2)
@@ -192,8 +199,10 @@ SECTIONS
 		*(.sdata .sdata.*)
 		__DATA_END = .;
 	} > SRAM AT> FLASH
-	__DATA_LOAD = LOADADDR(.data);
-	__DATA_SIZE = SIZEOF(.data);
+	__DATA_LOAD = LOADADDR(.ramfunc);
+	__DATA_SIZE = __DATA_END - __DATA_START;
+	ASSERT(LOADADDR(.data) - __DATA_LOAD == ADDR(.data) - __DATA_START,
+	       "SRAM code and data must share one startup copy")
 
 	__APPLICATION_IMAGE_END = LOADADDR(.data) + SIZEOF(.data);
 

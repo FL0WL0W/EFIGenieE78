@@ -11,7 +11,6 @@
 #include "MPC5xxxFlexCAN2Service.h"
 #include "MPC5xxxSPIService.h"
 #include "MPC5xxxEMIOSTimerService.h"
-#include "MPC55xxSystemClockService.h"
 #include "MPMDevice.h"
 #include "MPMSPIService.h"
 #include "ON20845-007Device.h"
@@ -23,12 +22,6 @@ namespace E78
 	class E78System final
 	{
 	private:
-		struct SystemClockInitializer
-		{
-			SystemClockInitializer();
-		};
-
-		SystemClockInitializer _systemClock;
 		MPC5xxx::MPC5xxxSPIService _on20845SPI;
 		MPMSPIService _mpmSPI;
 		MPC5xxx::MPC5xxxSPIService _delphi28046304SPI;
