@@ -9,19 +9,27 @@ using namespace E78;
 
 namespace
 {
+    struct Timer final : ITimerService
+    {
+        tick_t now = 0;
+        tick_t GetTick() override { return now; }
+        tick_t GetTicksPerSecond() override { return 1000; }
+        void ScheduleCallBack(tick_t) override { assert(false); }
+    } timer;
+
     struct DigitalRecorder final : IDigitalService
     {
         digitalpin_t pin = 0xFFFFU;
         PinDirection direction = In;
         unsigned calls = 0;
         bool value = true;
-        callback_t callback;
+        DigitalInterrupt callback;
         void InitPin(digitalpin_t p, PinDirection d) override { pin = p; direction = d; ++calls; }
         bool Read(digitalpin_t p) override { pin = p; ++calls; return value; }
         void Write(digitalpin_t p, bool v) override { pin = p; value = v; ++calls; }
-        void AttachInterrupt(digitalpin_t p, callback_t cb) override
-        { pin = p; callback = std::move(cb); ++calls; }
-        void DetachInterrupt(digitalpin_t p) override { pin = p; callback = nullptr; ++calls; }
+        void AttachInterrupt(digitalpin_t p, ITimerService &clock, digital_interrupt_callback_t cb) override
+        { pin = p; callback = {clock, std::move(cb)}; ++calls; }
+        void DetachInterrupt(digitalpin_t p) override { pin = p; callback = {}; ++calls; }
     };
 
     struct AnalogRecorder final : IAnalogService
@@ -178,11 +186,12 @@ namespace
             assert(mcu.pin == entry.hardware && mcu.direction == In);
             digital.Read(entry.connector);
             assert(mcu.pin == entry.hardware);
-            bool called = false;
-            digital.AttachInterrupt(entry.connector, [&] { called = true; });
+            tick_t received = 0;
+            digital.AttachInterrupt(entry.connector, timer, [&](tick_t tick) { received = tick; });
             assert(mcu.pin == entry.hardware && mcu.callback);
+            ++timer.now;
             mcu.callback();
-            assert(called);
+            assert(received == timer.now);
             digital.DetachInterrupt(entry.connector);
             assert(mcu.pin == entry.hardware && !mcu.callback);
             assert(mcu.calls == before + 4);
@@ -220,7 +229,7 @@ namespace
             digital.InitPin(pin, Out);
             assert(!digital.Read(pin));
             digital.Write(pin, true);
-            digital.AttachInterrupt(pin, [] {});
+            digital.AttachInterrupt(pin, timer, [](tick_t) {});
             digital.DetachInterrupt(pin);
             assert(mcu.calls + etpu.calls + delphi.calls == before);
         }
@@ -228,7 +237,7 @@ namespace
         for (digitalpin_t outputOnly : {digitalpin_t(151), digitalpin_t(154), digitalpin_t(156)})
         {
             digital.InitPin(outputOnly, In);
-            digital.AttachInterrupt(outputOnly, [] {});
+            digital.AttachInterrupt(outputOnly, timer, [](tick_t) {});
             digital.DetachInterrupt(outputOnly);
         }
         assert(mcu.calls + etpu.calls + delphi.calls == before);
@@ -278,7 +287,7 @@ namespace
         digital.Write(154, false);
         assert(!device.ReadDiscreteOutput(9));
         assert(device.ReadDiscreteOutput(10) && device.ReadDiscreteOutput(11));
-        digital.AttachInterrupt(154, [] { assert(false); });
+        digital.AttachInterrupt(154, timer, [](tick_t) { assert(false); });
         digital.DetachInterrupt(154);
         assert(mcu.calls == 0 && etpu.calls == 0);
         // Writes only update the existing cache; the watchdog owns SPI submission.

@@ -41,11 +41,15 @@ namespace
         bool high = false;
         unsigned init = 0;
         unsigned attachments = 0;
-        callback_t interrupt;
+        DigitalInterrupt interrupt;
         void InitPin(digitalpin_t, PinDirection) override { ++init; }
         void Write(digitalpin_t, bool state) override { high = state; }
         bool Read(digitalpin_t) override { return high; }
-        void AttachInterrupt(digitalpin_t, callback_t cb) override { ++attachments; interrupt = cb; }
+        void AttachInterrupt(digitalpin_t, ITimerService &clock, digital_interrupt_callback_t cb) override
+        {
+            ++attachments;
+            interrupt = {clock, std::move(cb)};
+        }
         void DetachInterrupt(digitalpin_t) override { interrupt = {}; }
     };
 
@@ -311,6 +315,7 @@ namespace
             for (size_t j = 0; j < edges.Length; ++j) assert(!edges.Frames[j].Valid);
             for (size_t j = 0; j < samples.Length; ++j) assert(!samples.Frames[j].Valid);
             digital.interrupt();
+            assert(edges.Frames[1].Valid && edges.Frames[1].Tick == timer.now);
             can.Receive({12,0}, {{0}}, 1);
             engine.Loop();
             assert(variables.Get(5)->Type == FLOAT && float(*variables.Get(5)) == 0);

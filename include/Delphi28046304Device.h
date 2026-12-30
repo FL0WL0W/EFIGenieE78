@@ -65,7 +65,7 @@ namespace E78
 		bool Read(EmbeddedIOServices::digitalpin_t pin) override;
 		void Write(EmbeddedIOServices::digitalpin_t pin, bool value) override;
 		void AttachInterrupt(EmbeddedIOServices::digitalpin_t,
-			EmbeddedIOServices::callback_t) override {}
+			EmbeddedIOServices::ITimerService &, EmbeddedIOServices::digital_interrupt_callback_t) override {}
 		void DetachInterrupt(EmbeddedIOServices::digitalpin_t) override {}
 
 		bool Transfer(
