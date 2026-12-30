@@ -81,12 +81,20 @@ namespace
 
     struct Image : InstructionImage
     {
-        explicit Image(uint32_t variableCount) { words = {0, variableCount}; }
+        uint32_t variableCount;
+        std::vector<uint32_t> config;
+
+        explicit Image(uint32_t count) : variableCount(count) {}
+        size_t bytes() const { return config.size() * sizeof(uint32_t); }
 
         void finish()
         {
-            words[0] = bytes() - 4;
-            words.push_back(CRC::CRC32(words.data(), bytes()));
+            config = {0, variableCount, EFIGenie::ConfigHeader::IndexedFormat,
+                      static_cast<uint32_t>(operationIds.size())};
+            config.insert(config.end(), operationIds.begin(), operationIds.end());
+            config.insert(config.end(), words.begin(), words.end());
+            config[0] = bytes() - 4;
+            config.push_back(CRC::CRC32(config.data(), bytes()));
         }
     };
 
@@ -182,33 +190,33 @@ namespace
         size_t consumed = 0;
         for (unsigned i = 0; i < 3; ++i)
         {
-            assert(engine.Start(image.words.data(), image.bytes(), consumed));
+            assert(engine.Start(image.config.data(), image.bytes(), consumed));
             check(engine);
             stopped();
         }
 
         EFIGenie::ExpanderMain<&variables, DiagnosticServices> expander;
         Image expanderImage(2);
-        const auto initEnd = init + image.words[init + 1] / sizeof(uint32_t);
+        expanderImage.operationIds = image.operationIds;
+        const auto initEnd = init + image.at(init)->Size() / sizeof(uint32_t);
         expanderImage.words.insert(expanderImage.words.end(), image.words.begin() + init, image.words.begin() + initEnd);
         expanderImage.finish();
-        assert(expander.Start(expanderImage.words.data(), expanderImage.bytes(), consumed));
+        assert(expander.Start(expanderImage.config.data(), expanderImage.bytes(), consumed));
         check(expander);
         stopped();
 
         auto reject = [&](size_t index, uint32_t value) {
             Image invalid = image;
             invalid.words[index] = value;
-            invalid.words.pop_back();
             invalid.finish();
-            assert(!engine.Start(invalid.words.data(), invalid.bytes(), consumed));
+            assert(!engine.Start(invalid.config.data(), invalid.bytes(), consumed));
             assert(!consumed && !engine.Running());
             stopped();
         };
-        reject(channel + 2, 7);   // Platform ID collision.
-        reject(secondPID + 2, 1); // Duplicate PID responder.
-        reject(secondPID + 3, 9); // Missing transport.
-        reject(did + 2, 2);       // Only a PID responder has ID 2.
+        reject(channel + 1, 7);   // Platform ID collision.
+        reject(secondPID + 1, 1); // Duplicate PID responder.
+        reject(secondPID + 2, 9); // Missing transport.
+        reject(did + 1, 2);       // Only a PID responder has ID 2.
 
         // A forwarded input is not a diagnostic result.
         image.words.resize(source);
@@ -218,7 +226,7 @@ namespace
         image.constant(BOOLEAN, true);
         image.leaf(10001);
         image.finish();
-        assert(!engine.Start(image.words.data(), image.bytes(), consumed));
+        assert(!engine.Start(image.config.data(), image.bytes(), consumed));
         stopped();
     }
 
@@ -233,7 +241,7 @@ namespace
         EFIGenie::EngineMain<&variables, Services> engine;
         size_t consumed = 0;
         digital.high = false;
-        assert(engine.Start(image.words.data(), image.bytes(), consumed));
+        assert(engine.Start(image.config.data(), image.bytes(), consumed));
         engine.Loop();
         assert(variables.Get(1)->Type == VOID);
         digital.high = true;
@@ -281,7 +289,7 @@ namespace
         size_t consumed = 0;
         for (int i = 0; i < 100; ++i)
         {
-            assert(engine.Start(image.words.data(), image.bytes(), consumed));
+            assert(engine.Start(image.config.data(), image.bytes(), consumed));
             assert(engine.Running() && consumed == image.bytes() && digital.high && digital.interrupt);
             assert(can.Listeners() == 1);
             digital.interrupt();
@@ -308,13 +316,12 @@ namespace
         const auto attachments = digital.attachments;
         const auto registrations = can.Registrations();
         const auto requests = timer.requests;
-        assert(!engine.Start(image.words.data(), image.bytes()-1, consumed));
-        image.words.back() ^= 1;
-        assert(!engine.Start(image.words.data(), image.bytes(), consumed));
-        image.words.pop_back();
+        assert(!engine.Start(image.config.data(), image.bytes()-1, consumed));
+        image.config.back() ^= 1;
+        assert(!engine.Start(image.config.data(), image.bytes(), consumed));
         image.words[image.words.size()-1] = 99;
         image.finish();
-        assert(!engine.Start(image.words.data(), image.bytes(), consumed));
+        assert(!engine.Start(image.config.data(), image.bytes(), consumed));
         assert(!consumed && !variables.Get(1) && digital.init == initializations && !digital.interrupt);
         assert(digital.attachments == attachments && can.Registrations() == registrations);
         assert(timer.requests == requests && !engine.InstanceCount());
@@ -345,7 +352,7 @@ namespace
         image.finish();
         EFIGenie::ExpanderMain<&variables, Services> runtime;
         size_t consumed;
-        assert(runtime.Start(image.words.data(), image.bytes(), consumed));
+        assert(runtime.Start(image.config.data(), image.bytes(), consumed));
         runtime.Loop();
         assert(float(*variables.Get(2)) == 2.5f && float(*variables.Get(3)) == 6);
         assert(float(*variables.Get(5)) == 6.5f);

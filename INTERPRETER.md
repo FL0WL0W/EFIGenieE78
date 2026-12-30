@@ -1,24 +1,35 @@
 # Interpreted tunes on E78
 
-The new firmware requires a new tune. The earlier object-graph encoding has no instruction lengths and is rejected. The editor still needs an encoder update. The example builder in [E78IntegrationTests.cpp](tests/E78IntegrationTests.cpp) emits host-native bytes for host tests. An E78 encoder must use big-endian words and floats.
+Rebuild and burn saved tunes with the matching editor. The firmware rejects older binary formats and incompatible instruction layouts. The example builder in [E78IntegrationTests.cpp](tests/E78IntegrationTests.cpp) emits host-native bytes for host tests. An E78 encoder must use big-endian words and floats.
 
 ## Wire format
 
-All sizes are in bytes. Every instruction starts on a four-byte boundary. The engine consumes these fields in order.
+Instruction lengths count four-byte words. Other lengths count bytes. Every instruction starts on a four-byte boundary. The engine consumes these fields in order.
 
 | Field | Encoding |
 | --- | --- |
-| Length | A uint32 counting the variable count and all root instructions, excluding the length word and CRC |
+| Length | A uint32 counting all bytes from the variable count through the final root, excluding the length word and CRC |
 | Variable count | A uint32 giving the highest available one-based variable ID |
+| Format | A uint32 with the marker 0x45, version 1, index bit count and size bit count in descending byte order. E78 uses `0x45010c14`. |
+| Operation count | A uint32 giving the number of distinct operation IDs |
+| Operation IDs | One uint32 per distinct operation ID in order of first use, including nested operations |
 | Inputs | One instruction, normally a group |
 | Pre-sync | One instruction, executed once after the first inputs pass |
 | Sync condition | One instruction with a caller-provided result slot |
 | Main | One instruction, executed each loop after sync first becomes true |
 | CRC | The existing CRC32 over the length word and its payload |
 
-The engine and expander use the same operation registry for a given set of board services. The expander has just the main root. Metadata can follow the CRC. The first root immediately follows the variable count. There is no special-operation list or zero terminator.
+The engine and expander use the same operation registry for a given set of board services. The expander has just the main root. Metadata can follow the CRC. The first root immediately follows the last operation ID.
 
-Each instruction has a uint32 operation ID and a uint32 total size including its eight-byte header, payload, children and final padding to a multiple of four. The original header address is the stable instance key. The interpreter advances using the header size alone.
+On E78 each instruction starts with one uint32. The upper 12 bits give a zero-based index into the ID table. The lower 20 bits count four-byte words including the header, payload, children and final padding. For example, `0x00100002` selects the second operation ID and spans eight bytes. A tune can reference 4,096 distinct IDs, each as often as needed. A group can encode up to 4,194,300 bytes including its children. The E78 config block limits the full tune to 128 KiB. The original header address remains the stable instance key.
+
+The editor accepts an optional entry in the board's `ProcessorDefinition` array. Omitting it selects the E78 defaults shown below.
+
+```js
+{ type: 'Instruction', indexBits: 12, sizeBits: 20 }
+```
+
+Both widths must be positive integers totaling 32 or 64. A 64-bit header occupies two four-byte words. The editor uses the matching unsigned integer byte order from the board definition. Each firmware build must support the chosen layout. The E78 interpreter uses compile-time masks and shifts for 12/20 only.
 
 | ID | Payload |
 | --- | --- |
@@ -42,7 +53,7 @@ ID zero in a package consumes the next caller slot, including for outputs. Posit
 Leaf payloads use the registered operation's Config layout. Pad short fields explicitly and zero reserved bytes. The following cases use trailing data.
 
 * A constant starts with a one-byte VariableType and three padding bytes, followed by its value. BIGOTHER uses a uint32 length and that many raw bytes. OTHER uses eight bytes.
-* A lookup table starts with X resolution, table type and two reserved bytes. A two-axis table starts with X resolution, Y resolution, table type and one reserved byte. Float axes follow in X then Y order. Each axis must be nondecreasing. Binary search selects the first matching breakpoint for an exact match. Values follow at the element alignment relative to the payload start, with X varying fastest. For 64-bit elements the payload itself must also be eight-byte aligned.
+* A lookup table starts with X resolution, table type and two reserved bytes. A two-axis table starts with X resolution, Y resolution, table type and one reserved byte. Float axes follow in X then Y order. Each axis must be nondecreasing. Binary search selects the first matching breakpoint for an exact match. Values follow at the element alignment relative to the payload start, with X varying fastest. The firmware reads 64-bit elements from pairs of four-byte words so the payload can start on either word boundary.
 * A polynomial stores float minimum and maximum, uint8 coefficient count, three padding bytes and the coefficients in ascending power order. The count includes the constant. The FIR filter stores float sample period, uint16 order, two reserved bytes and that many float coefficients.
 * CAN pack begins with eight base bytes in frame order. Both pack and parse then have a uint8 field count, three padding bytes and that many Field records. Use the target ABI for CAN identifier and flag bitfields.
 * Universal 1x has a one-byte edge mode, three reserved bytes and a float position. BothEdges stores rising then falling positions.
@@ -185,7 +196,7 @@ For a configured operation with a child, the config accessor derives the validat
 
 The interpreter checks instruction boundaries and counts persistent instances, then allocates a sorted array of full instruction and instance pointers. It constructs each persistent operation once, validates the entire tune, and initializes the same instances. A failure discards the tune and releases owned resources. Hardware writes already made by an initializer may persist. On MPC5566 the row costs eight bytes, plus the operation and allocator overhead. Ordinary stateless operations, packages, groups and conditions have no entry.
 
-While inspecting the roots and their children, the interpreter marks each operation ID used by the tune. It copies the marked IDs and execution pointers into a sorted RAM array in registry order, then releases the temporary flags before allocating instances. Each distinct ID costs eight bytes on MPC5566 regardless of how many instructions use it. Execution binary searches this array and calls the matching function immediately. The full registry stays in flash for validation, initialization, overrides and teardown.
+At load time the interpreter resolves the ID table against the sorted registry in flash, rejects duplicates and unsupported IDs, and validates each instruction index. The RAM dispatch array contains one function pointer per ID in tune order, costing four bytes per distinct ID on MPC5566. Execution indexes the array directly. Validation, initialization, overrides and teardown can still use the original IDs in flash. The separate instance lookup keeps its cursor and binary search fallback.
 
 Each interpreter shares one lock-free atomic cursor across foreground and callback executions. It hints at the next instance row. Each lookup reads the hint once, checks the adjacent keys, and searches only the earlier or later rows if needed. An interrupt can change which lookup is fast without changing which instance is selected. The cursor does not synchronize operation state or variable access. Stop all readers before changing the instance array.
 
