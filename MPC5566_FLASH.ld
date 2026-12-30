@@ -220,6 +220,14 @@ SECTIONS
 		__HEAP_END = .;
 	} > SRAM
 
+	/* Give the tune all SRAM left between the fixed heap and stack. */
+	.state_arena (NOLOAD) : ALIGN(16)
+	{
+		__STATE_START = .;
+		. = __STACK_REGION_START;
+		__STATE_END = .;
+	} > SRAM
+
 	.stack __STACK_REGION_START (NOLOAD) : ALIGN(16)
 	{
 		__STACK_BOTTOM = .;
@@ -233,7 +241,8 @@ SECTIONS
 	}
 
 	ASSERT(__APPLICATION_DATA_SRAM_END <= __HEAP, "application data overlaps the heap")
-	ASSERT(__HEAP_END <= __STACK_BOTTOM, "heap and stack regions overlap")
+	ASSERT(__HEAP_END <= __STATE_START, "heap overlaps tune state")
+	ASSERT(__STATE_START < __STATE_END && __STATE_END <= __STACK_BOTTOM, "no room for tune state")
 	ASSERT(__SP_INIT == __APPLICATION_SRAM_END, "stack must end at the top of SRAM")
 	ASSERT(__DATA_START >= __boot_contract_end, "application overlaps the retained boot contract")
 	ASSERT(_start == ORIGIN(FLASH), "application entry must match the start of application flash")

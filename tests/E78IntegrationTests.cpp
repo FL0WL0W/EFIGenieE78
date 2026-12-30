@@ -68,7 +68,8 @@ namespace
     constexpr ITimerService *timerService = &timer;
     constexpr IDigitalService *digitalService = &digital;
     constexpr ICANService *canService = &can;
-    Interpreter interpreter;
+    alignas(std::max_align_t) uint8_t state[4096];
+    Interpreter interpreter(state, sizeof(state));
     using Services = EmbeddedIOOperationServices<&interpreter, timerService, digitalService, NoService<IAnalogService>, canService>;
 
     static_assert(!Binding::Persistent<Operation_CANWriteData<Services::CANService>>);
@@ -260,7 +261,10 @@ namespace
         auto inputs = image.open(10001);
         image.package({1}, [&]{ image.leaf(20009); });
         image.package({2}, [&]{ image.constant(FLOAT, 0.1f); });
-        image.package({3}, [&]{ image.leaf(20003, Operation_DigitalPinInterruptRecordConfig{1,0,0,16,0}); });
+        size_t recorder;
+        image.package({3}, [&]{
+            recorder = image.leaf(20003, Operation_DigitalPinInterruptRecordConfig{1,0,0,16,0});
+        });
         image.package({4}, [&]{
             auto rec = image.open(20012);
             image.append(Operation_RecordConfig{0.01f,8,0});
@@ -287,11 +291,25 @@ namespace
         image.finish();
         EFIGenie::EngineMain<&variables, Services> engine;
         size_t consumed = 0;
+        size_t stateBytes = 0;
         for (int i = 0; i < 100; ++i)
         {
             assert(engine.Start(image.config.data(), image.bytes(), consumed));
             assert(engine.Running() && consumed == image.bytes() && digital.high && digital.interrupt);
             assert(can.Listeners() == 1);
+            if (!i) stateBytes = engine.StateBytes();
+            assert(engine.StateBytes() == stateBytes && engine.StateCapacity() == sizeof(state));
+            const auto inState = [&](const void *data, size_t bytes) {
+                const auto offset = reinterpret_cast<uintptr_t>(data) - reinterpret_cast<uintptr_t>(state);
+                return offset < stateBytes && bytes <= stateBytes - offset;
+            };
+            assert(inState(variables.Get(1), 7 * sizeof(Variable)));
+            const Record<bool> edges = *variables.Get(3);
+            const Record<float> samples = *variables.Get(4);
+            assert(inState(edges.Frames, 16 * sizeof(Frame<bool>)));
+            assert(inState(samples.Frames, 8 * sizeof(Frame<float>)));
+            for (size_t j = 0; j < edges.Length; ++j) assert(!edges.Frames[j].Valid);
+            for (size_t j = 0; j < samples.Length; ++j) assert(!samples.Frames[j].Valid);
             digital.interrupt();
             can.Receive({12,0}, {{0}}, 1);
             engine.Loop();
@@ -306,6 +324,7 @@ namespace
             assert(record.Frames[record.Last].Valid && record.Frames[record.Last].State == timer.now);
             engine.Stop();
             engine.Stop();
+            assert(!engine.StateBytes());
             assert(!engine.Running() && !variables.Get(1) && !digital.high && !digital.interrupt && !can.Listeners());
             timer.now += 100;
             timer.Pump();
@@ -319,6 +338,14 @@ namespace
         assert(!engine.Start(image.config.data(), image.bytes()-1, consumed));
         image.config.back() ^= 1;
         assert(!engine.Start(image.config.data(), image.bytes(), consumed));
+        // A valid instruction can request more frames than fit on this board.
+        Image oversized = image;
+        const Operation_DigitalPinInterruptRecordConfig large{1, 0, 0, UINT16_MAX, 0};
+        std::memcpy(&oversized.words[recorder + 1], &large, sizeof(large));
+        oversized.finish();
+        assert(!engine.Start(oversized.config.data(), oversized.bytes(), consumed));
+        assert(!engine.StateBytes() && !variables.Get(1) && !digital.interrupt);
+
         image.words[image.words.size()-1] = 99;
         image.finish();
         assert(!engine.Start(image.config.data(), image.bytes(), consumed));

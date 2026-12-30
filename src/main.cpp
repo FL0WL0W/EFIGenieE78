@@ -216,7 +216,9 @@ extern "C" int main()
 	static constexpr IDigitalService *digitalService = &system.DigitalService;
 	static constexpr IAnalogService *analogService = &system.AnalogService;
 	static constexpr ICANService *canService = &MPC5xxx::MPC5xxxFlexCAN2Service::Instance();
-	static Interpreter interpreter;
+	extern unsigned char __STATE_START[], __STATE_END[];
+	static Interpreter interpreter(__STATE_START,
+	    reinterpret_cast<uintptr_t>(__STATE_END) - reinterpret_cast<uintptr_t>(__STATE_START));
 	using Services = EmbeddedIOOperationServices<&interpreter, timerService, digitalService, analogService, canService>;
 	if (boot) boot->publishProgress(++progress);
 
