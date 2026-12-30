@@ -167,6 +167,8 @@ SECTIONS
 	{
 		*(.rodata)
 		*(.rodata.*)
+		/* This static image resolves read-only pointer tables at link time. */
+		*(.data.rel.ro .data.rel.ro.*)
 		*(.sdata2 .sdata2.*)
 	} > FLASH
 

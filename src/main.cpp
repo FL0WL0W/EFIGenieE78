@@ -2,13 +2,15 @@
 #include "MPC5xxx.h"
 #include "E78System.h"
 #include "UDSService.h"
-#include "ServiceRegistry.h"
+#include "CircularBuffer.h"
 #include "EngineMain.h"
 #include "CommunicationHandlers/CommunicationHandler_EFIGenie.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
 using namespace MPC5xxx;
 using namespace EFIGenie;
@@ -66,10 +68,7 @@ extern "C" int write(int file, const void* data, std::size_t length)
 }
 
 extern uint32_t _config;
-OperationFactory _operationFactory;
 VariableMap _variableMap;
-ServiceRegistry _serviceRegistry;
-EngineMain<&_operationFactory, &_variableMap, &_serviceRegistry> _engineMain;
 
 namespace
 {
@@ -139,7 +138,8 @@ namespace
 		if (!pendingConfigAddress)
 			return true;
 		const auto* current = reinterpret_cast<const volatile std::uint8_t*>(pendingConfigAddress);
-		bool equal = true, erased = true;
+		bool equal = true;
+		bool erased = true;
 		for (std::size_t i = 0; i < 8U; ++i)
 		{
 			equal = equal && current[i] == pendingConfigData[i];
@@ -153,7 +153,7 @@ namespace
 	}
 }
 
-bool e78_write(void *destination, const void *data, size_t length) {
+bool WriteTune(void *destination, const void *data, size_t length) {
 	std::uintptr_t address = reinterpret_cast<std::uintptr_t>(destination);
 	const std::uintptr_t config = reinterpret_cast<std::uintptr_t>(&_config);
 	if (address < config || address >= config + ConfigBlockSize || length > config + ConfigBlockSize - address)
@@ -193,18 +193,17 @@ bool e78_write(void *destination, const void *data, size_t length) {
 	return true;
 }
 
-bool e78_quit() {
-	_engineMain.Stop();
-	return true;
-}
-
-bool e78_start() {
-	if (!FlushConfigWrite())
-		return false;
-	size_t configSize = 0;
-	_engineMain.Start(&_config, configSize);
-
-	return true;
+namespace
+{
+    // CAN receive callbacks traverse the registration map. Leave the timer
+    // interrupt enabled while changing CAN registrations and retiring tasks.
+    struct PauseCAN
+    {
+        uint32_t low = CAN_A.IMRL.R;
+        uint32_t high = CAN_A.IMRH.R;
+        PauseCAN() { CAN_A.IMRL.R = 0; CAN_A.IMRH.R = 0; asm volatile("mbar" ::: "memory"); }
+        ~PauseCAN() { CAN_A.IMRH.R = high; CAN_A.IMRL.R = low; asm volatile("mbar" ::: "memory"); }
+    };
 }
 
 extern "C" int main()
@@ -212,7 +211,13 @@ extern "C" int main()
 	const auto* boot = mpc::GetBootApi();
 	mpc::Word progress = 0;
 	if (boot) boot->publishProgress(++progress);
-	E78::E78System system;
+	static E78::E78System system;
+	static constexpr ITimerService *timerService = &system.TimerService;
+	static constexpr IDigitalService *digitalService = &system.DigitalService;
+	static constexpr IAnalogService *analogService = &system.AnalogService;
+	static constexpr ICANService *canService = &MPC5xxx::MPC5xxxFlexCAN2Service::Instance();
+	static Interpreter interpreter;
+	using Services = EmbeddedIOOperationServices<&interpreter, timerService, digitalService, analogService, canService>;
 	if (boot) boot->publishProgress(++progress);
 
 	SIU.PCR[83U].R = 0x060CU; // CAN-A transmit
@@ -221,10 +226,10 @@ extern "C" int main()
 			CAN_A,
 			MPC5xxx::CANBaudRate::Kbps500,
 			1U);
-	isotpConsole = MPC5xxx::MPC5xxxFlexCAN2Service::Instance().GetISOTPService(
+	isotpConsole = canService->GetISOTPService(
 				  {0x600U, canBusA},
 				  {0x608U, canBusA}, 
-				  &system.TimerService);
+				  timerService);
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
 
 	// Constructors configure interrupt-backed peripherals and publish their
@@ -236,15 +241,11 @@ extern "C" int main()
 
 	system.Initialize();
 	if (boot) boot->publishProgress(++progress);
-	_serviceRegistry.Register<IDigitalService>(&system.DigitalService);
-	_serviceRegistry.Register<IAnalogService>(&system.AnalogService);
-	_serviceRegistry.Register<ITimerService>(&system.TimerService);
-	// _serviceRegistry.Register<IPwmService>(&system.PwmService);
 
-	ICommunicationService* const isotp = MPC5xxx::MPC5xxxFlexCAN2Service::Instance().GetISOTPService(
+	ICommunicationService* const isotp = canService->GetISOTPService(
 				  {0x7E0U, canBusA},
 				  {0x7E8U, canBusA},
-				  &system.TimerService);
+				  timerService);
 	
 	extern unsigned char __boot_contract_end[], __APPLICATION_SRAM_END[];
 	const auto ramStart = reinterpret_cast<std::uint32_t>(__boot_contract_end);
@@ -258,6 +259,32 @@ extern "C" int main()
 		{reinterpret_cast<uint32_t>(&_config), 0x00020000U, true},
 		{ramStart, ramSize, false},
 	};
+	// ISO-TP delivers from the CAN interrupt. A request can stop the tune,
+	// erase its flash or start a new one. Run it only between engine walks.
+	struct Request
+	{
+		ICommunicationService *reply;
+		void *data;
+		size_t size;
+	};
+	CircularBuffer<Request, 4> requests;
+	const auto queueRequest = [&requests](ICommunicationService *reply, const void *data, size_t size) {
+		if (!size) return size_t{0};
+		Request request{reply, std::malloc(size), size};
+		if (request.data)
+		{
+			std::memcpy(request.data, data, size);
+			if (requests.Push(request)) return size;
+			std::free(request.data);
+		}
+		if (reply->Ready())
+		{
+			const auto service = *static_cast<const uint8_t *>(data);
+			const uint8_t nack[] = {service, 21};
+			reply->Send(nack, sizeof(nack));
+		}
+		return size;
+	};
 	E78::UDSService uds(
 		*isotp,
 		udsReadRegions,
@@ -267,17 +294,32 @@ extern "C" int main()
 		WriteToFlash,
 		boot ? RequestProgrammingReset : nullptr);
 
+	static EngineMain<&_variableMap, Services> engine;
 
-	CommunicationHandler_EFIGenie efiGenieHandler(&_variableMap, &system.TimerService, e78_write, e78_quit, e78_start, &_config);
-	ICommunicationService* const efiGenieCommunicationService = MPC5xxx::MPC5xxxFlexCAN2Service::Instance().GetISOTPService(
+	auto writeTune = [](void *destination, const void *data, size_t length) {
+		// The active interpreter and its callbacks read this block directly.
+		return !engine.Running() && WriteTune(destination, data, length);
+	};
+	auto stopTune = [] {
+		PauseCAN guard;
+		engine.Stop();
+		return true;
+	};
+	auto startTune = [] {
+		if (!FlushConfigWrite())
+			return false;
+		PauseCAN guard;
+		size_t configSize = 0;
+		return engine.Start(&_config, ConfigBlockSize, configSize);
+	};
+	CommunicationHandler_EFIGenie efiGenieHandler(&_variableMap, timerService, writeTune, stopTune, startTune, &_config);
+	ICommunicationService* const efiGenieCommunicationService = canService->GetISOTPService(
 				  {0x601U, canBusA},
 				  {0x609U, canBusA},
-				  &system.TimerService);
-	efiGenieCommunicationService->RegisterReceiveCallBack([&efiGenieHandler](ICommunicationService* sendService, const void *data, size_t length){ 
-		return efiGenieHandler.Receive(sendService, data, length); 
-	});
+				  timerService);
+	efiGenieCommunicationService->RegisterReceiveCallBack(queueRequest);
 
-	e78_start();
+	startTune();
 	if (boot) boot->publishProgress(++progress);
 
 	const std::uint8_t alive = 0x01U;
@@ -285,8 +327,14 @@ extern "C" int main()
 	unsigned loops = 0;
 	while (true)
 	{
+		Request request;
+		if (requests.Pop(request))
+		{
+			efiGenieHandler.Receive(request.reply, request.data, request.size);
+			std::free(request.data);
+		}
 		efiGenieHandler.SendSubscriptions();
-		_engineMain.Loop();
+		engine.Loop();
 		if (boot && (++loops & 63U) == 0U) boot->publishProgress(++progress);
 	}
 }

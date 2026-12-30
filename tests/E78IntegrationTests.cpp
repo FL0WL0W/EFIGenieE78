@@ -1,0 +1,364 @@
+#include "EngineMain.h"
+#include "InstructionImage.h"
+#include "UDSService.h"
+#include "CommunicationServiceShim.h"
+#include "ExpanderMain.h"
+#include <cassert>
+#include <cstdio>
+#include <vector>
+
+using namespace OperationArchitecture;
+using namespace EmbeddedIOServices;
+using namespace EmbeddedIOOperations;
+
+namespace
+{
+    VariableMap variables;
+
+    struct Timer final : ITimerService
+    {
+        tick_t now = 10;
+        bool servicing = false;
+        unsigned requests = 0;
+        tick_t GetTick() override { return now; }
+        tick_t GetTicksPerSecond() override { return 1000; }
+        void ScheduleCallBack(tick_t tick) override
+        {
+            ++requests;
+            if (!servicing && tick == now) Pump();
+        }
+        void Pump()
+        {
+            servicing = true;
+            ReturnCallBack();
+            servicing = false;
+        }
+        bool Empty() const { return _taskMap.empty(); }
+    };
+
+    struct Digital final : IDigitalService
+    {
+        bool high = false;
+        unsigned init = 0;
+        unsigned attachments = 0;
+        callback_t interrupt;
+        void InitPin(digitalpin_t, PinDirection) override { ++init; }
+        void Write(digitalpin_t, bool state) override { high = state; }
+        bool Read(digitalpin_t) override { return high; }
+        void AttachInterrupt(digitalpin_t, callback_t cb) override { ++attachments; interrupt = cb; }
+        void DetachInterrupt(digitalpin_t) override { interrupt = {}; }
+    };
+
+    struct CAN final : ICANService
+    {
+        CANIdentifier_t transmitId{};
+        std::vector<uint8_t> response;
+        void Send(CANIdentifier_t id, CANData_t data, uint8_t length, can_send_completion_callback_t) override
+        {
+            transmitId = id;
+            response.assign(data.Data, data.Data + length);
+        }
+        unsigned Registrations() const { return _nextId; }
+        size_t Listeners() const { return _receiveCallBackMap.size(); }
+    };
+
+    Timer timer;
+    Digital digital;
+    CAN can;
+    constexpr ITimerService *timerService = &timer;
+    constexpr IDigitalService *digitalService = &digital;
+    constexpr ICANService *canService = &can;
+    Interpreter interpreter;
+    using Services = EmbeddedIOOperationServices<&interpreter, timerService, digitalService, NoService<IAnalogService>, canService>;
+
+    static_assert(!Binding::Persistent<Operation_CANWriteData<Services::CANService>>);
+    static_assert(Binding::Persistent<ReluctorOperations::Operation_ReluctorUniversalMissingTeeth>);
+
+    using Registry = EFIGenie::EFIGenieOperationRegistry<EmbeddedIOOperationServices<&interpreter>>;
+    constexpr auto operations = Registry::Operations();
+    static_assert(operations.size() == 9);
+    static_assert(operations[5].Id == 40009 && operations[6].Id == 40010);
+
+    struct Image : InstructionImage
+    {
+        explicit Image(uint32_t variableCount) { words = {0, variableCount}; }
+
+        void finish()
+        {
+            words[0] = bytes() - 4;
+            words.push_back(CRC::CRC32(words.data(), bytes()));
+        }
+    };
+
+    void Diagnostics()
+    {
+        using Bytes = std::vector<uint8_t>;
+        static CAN diagnosticCAN;
+        static constexpr ICANService *diagnosticService = &diagnosticCAN;
+        static ServiceRegistry registry;
+        using DiagnosticServices = EmbeddedIOOperationServices<&interpreter, timerService, digitalService,
+            NoService<IAnalogService>, diagnosticService, NoService<IPwmService>, &registry>;
+        EFIGenie::EngineMain<&variables, DiagnosticServices> engine;
+
+        static Bytes response;
+        static CommunicationServiceShim platform([](const void *data, size_t bytes) {
+            const auto *p = static_cast<const uint8_t *>(data);
+            response.assign(p, p + bytes);
+        });
+        assert(registry.RegisterPlatform<ICommunicationService>(7, &platform));
+        assert(!registry.RegisterPlatform<ICommunicationService>(7, &platform));
+        auto *existing = diagnosticCAN.GetISOTPService({0x7e0, 0}, {0x7e8, 0}, timerService);
+        E78::UDSService uds(*existing, nullptr, 0, nullptr, 0, nullptr, nullptr);
+        assert(!registry.TryGet<ICommunicationService>(0));
+
+        Image image(2);
+        image.leaf(10001);
+        const auto init = image.open(10001);
+        const auto channel = image.leaf(20033, Operation_CreateISOTPServiceConfig{1, {0x7e0, 0}, {0x7e8, 0}});
+        image.leaf(40011, EFIGenie::Operation_CreateOBD2PIDResponderConfig{1, 1});
+        image.leaf(40012, EFIGenie::Operation_CreateUDSDIDResponderConfig{1, 1});
+        const auto secondPID = image.leaf(40011, EFIGenie::Operation_CreateOBD2PIDResponderConfig{2, 7});
+        const auto platformPID = image.open(40009);
+        image.append(EFIGenie::Operation_RegisterPIDConfig{2, 0x0c, {}});
+        image.constant(UINT8, uint8_t{42});
+        image.close(platformPID);
+        const auto pid = image.open(40009);
+        image.append(EFIGenie::Operation_RegisterPIDConfig{1, 0x0c, {}});
+        image.package({0, 1, 2}, [&] { image.leaf(10012); });
+        image.close(pid);
+        const auto did = image.open(40010);
+        image.append(EFIGenie::Operation_RegisterDIDConfig{1, 0xf190, {}});
+        const auto source = image.constant(UINT16, uint16_t{0x1234});
+        image.close(did);
+        image.close(init);
+        image.constant(BOOLEAN, true);
+        image.leaf(10001);
+        image.finish();
+
+        const uint8_t request[] = {1, 0x0c};
+        auto check = [&](auto &runtime) {
+            assert(runtime.InstanceCount() == 0);
+            assert(diagnosticCAN.Listeners() == 1);
+            assert(registry.TryGet<ICommunicationService>(1) == existing);
+            std::vector<uint32_t> ids;
+            registry.ForEachPlatform<ICommunicationService>([&](uint32_t id) { ids.push_back(id); });
+            assert(ids == std::vector<uint32_t>{7});
+            response.clear();
+            assert(platform.Receive(request, sizeof(request)) == sizeof(request));
+            assert(response.empty());
+            runtime.Loop();
+            assert(response == Bytes({0x41, 0x0c, 42}));
+            *variables.Get(1) = uint16_t{1000};
+            *variables.Get(2) = uint16_t{4};
+            auto read = [&](CANData_t data) {
+                diagnosticCAN.response.clear();
+                diagnosticCAN.Receive({0x7e0, 0}, data, data.Data[0] + 1);
+                assert(diagnosticCAN.response.empty());
+                runtime.Loop();
+                assert(diagnosticCAN.transmitId.CANIdentifier == 0x7e8);
+                return diagnosticCAN.response;
+            };
+            // The built-in UDS handler runs first and still handles other service IDs.
+            diagnosticCAN.Receive({0x7e0, 0}, {{2, 0x10, 0x01}}, 3);
+            assert(diagnosticCAN.response == Bytes({3, 0x7f, 0x10, 0x12}));
+            assert(read({{4, 1, 0x0c, 0x10, 0x01}}) == Bytes({4, 0x41, 0x0c, 0x0f, 0xa0}));
+            assert(read({{2, 1, 0x0c}}) == Bytes({4, 0x41, 0x0c, 0x0f, 0xa0}));
+            *variables.Get(1) = uint16_t{2000};
+            assert(read({{2, 1, 0x0c}}) == Bytes({4, 0x41, 0x0c, 0x1f, 0x40}));
+            assert(read({{3, 0x22, 0xf1, 0x90}}) == Bytes({5, 0x62, 0xf1, 0x90, 0x12, 0x34}));
+            // Leave a request outstanding. It must not reach the next tune.
+            assert(existing->Receive(request, sizeof(request)) == sizeof(request));
+            runtime.Stop();
+        };
+        auto stopped = [&] {
+            assert(registry.TryGet<ICommunicationService>(7) == &platform);
+            assert(!registry.TryGet<ICommunicationService>(1));
+            assert(!platform.Receive(request, sizeof(request)));
+            assert(!existing->Receive(request, sizeof(request)));
+            const uint8_t readDID[] = {0x22, 0xf1, 0x90};
+            assert(!existing->Receive(readDID, sizeof(readDID)));
+        };
+
+        size_t consumed = 0;
+        for (unsigned i = 0; i < 3; ++i)
+        {
+            assert(engine.Start(image.words.data(), image.bytes(), consumed));
+            check(engine);
+            stopped();
+        }
+
+        EFIGenie::ExpanderMain<&variables, DiagnosticServices> expander;
+        Image expanderImage(2);
+        const auto initEnd = init + image.words[init + 1] / sizeof(uint32_t);
+        expanderImage.words.insert(expanderImage.words.end(), image.words.begin() + init, image.words.begin() + initEnd);
+        expanderImage.finish();
+        assert(expander.Start(expanderImage.words.data(), expanderImage.bytes(), consumed));
+        check(expander);
+        stopped();
+
+        auto reject = [&](size_t index, uint32_t value) {
+            Image invalid = image;
+            invalid.words[index] = value;
+            invalid.words.pop_back();
+            invalid.finish();
+            assert(!engine.Start(invalid.words.data(), invalid.bytes(), consumed));
+            assert(!consumed && !engine.Running());
+            stopped();
+        };
+        reject(channel + 2, 7);   // Platform ID collision.
+        reject(secondPID + 2, 1); // Duplicate PID responder.
+        reject(secondPID + 3, 9); // Missing transport.
+        reject(did + 2, 2);       // Only a PID responder has ID 2.
+
+        // A forwarded input is not a diagnostic result.
+        image.words.resize(source);
+        image.leaf(20007, uint16_t{4});
+        image.close(did);
+        image.close(init);
+        image.constant(BOOLEAN, true);
+        image.leaf(10001);
+        image.finish();
+        assert(!engine.Start(image.words.data(), image.bytes(), consumed));
+        stopped();
+    }
+
+    void SyncRoot()
+    {
+        Image image(1);
+        image.leaf(10001);
+        image.leaf(10001);
+        image.leaf(20002, Operation_DigitalPinReadConfig{1, 0, 0});
+        image.package({1}, [&]{ image.leaf(20009); });
+        image.finish();
+        EFIGenie::EngineMain<&variables, Services> engine;
+        size_t consumed = 0;
+        digital.high = false;
+        assert(engine.Start(image.words.data(), image.bytes(), consumed));
+        engine.Loop();
+        assert(variables.Get(1)->Type == VOID);
+        digital.high = true;
+        engine.Loop();
+        assert(tick_t(*variables.Get(1)) == timer.now);
+        digital.high = false;
+        ++timer.now;
+        engine.Loop();
+        assert(tick_t(*variables.Get(1)) == timer.now);
+        engine.Stop();
+    }
+
+    void Engine()
+    {
+        Image image(7);
+        auto inputs = image.open(10001);
+        image.package({1}, [&]{ image.leaf(20009); });
+        image.package({2}, [&]{ image.constant(FLOAT, 0.1f); });
+        image.package({3}, [&]{ image.leaf(20003, Operation_DigitalPinInterruptRecordConfig{1,0,0,16,0}); });
+        image.package({4}, [&]{
+            auto rec = image.open(20012);
+            image.append(Operation_RecordConfig{0.01f,8,0});
+            image.leaf(20009);
+            image.close(rec);
+        });
+        auto rx = image.open(20015);
+        image.append(Operation_CANReadDataConfig{{12,0}});
+        image.package({5,0}, [&]{
+            auto parse = image.open(20017);
+            image.append(uint8_t(1));
+            image.append(Operation_CANParseData::Field{1,0,0,8,false,false,0});
+            image.close(parse);
+        });
+        image.close(rx);
+        image.close(inputs);
+        image.package({2}, [&]{
+            auto prime = image.open(40002);
+            image.leaf(20007, uint16_t(4));
+            image.close(prime);
+        });
+        image.constant(BOOLEAN, true);
+        image.package({6,1}, [&]{ image.leaf(20011); });
+        image.finish();
+        EFIGenie::EngineMain<&variables, Services> engine;
+        size_t consumed = 0;
+        for (int i = 0; i < 100; ++i)
+        {
+            assert(engine.Start(image.words.data(), image.bytes(), consumed));
+            assert(engine.Running() && consumed == image.bytes() && digital.high && digital.interrupt);
+            assert(can.Listeners() == 1);
+            digital.interrupt();
+            can.Receive({12,0}, {{0}}, 1);
+            engine.Loop();
+            assert(variables.Get(5)->Type == FLOAT && float(*variables.Get(5)) == 0);
+            can.Receive({12,0}, {{42}}, 1);
+            timer.now += 10;
+            timer.Pump();
+            engine.Loop();
+            assert(float(*variables.Get(5)) == 42);
+            assert(float(*variables.Get(6)) == timer.now / 1000.f);
+            Record<float> record = *variables.Get(4);
+            assert(record.Frames[record.Last].Valid && record.Frames[record.Last].State == timer.now);
+            engine.Stop();
+            engine.Stop();
+            assert(!engine.Running() && !variables.Get(1) && !digital.high && !digital.interrupt && !can.Listeners());
+            timer.now += 100;
+            timer.Pump();
+            assert(timer.Empty());
+        }
+        // A malformed final package must fail before any earlier root starts.
+        const auto initializations = digital.init;
+        const auto attachments = digital.attachments;
+        const auto registrations = can.Registrations();
+        const auto requests = timer.requests;
+        assert(!engine.Start(image.words.data(), image.bytes()-1, consumed));
+        image.words.back() ^= 1;
+        assert(!engine.Start(image.words.data(), image.bytes(), consumed));
+        image.words.pop_back();
+        image.words[image.words.size()-1] = 99;
+        image.finish();
+        assert(!engine.Start(image.words.data(), image.bytes(), consumed));
+        assert(!consumed && !variables.Get(1) && digital.init == initializations && !digital.interrupt);
+        assert(digital.attachments == attachments && can.Registrations() == registrations);
+        assert(timer.requests == requests && !engine.InstanceCount());
+    }
+
+    void Expander()
+    {
+        Image image(5);
+        auto root = image.open(10001);
+        image.package({1}, [&]{ image.constant(FLOAT, 0.5f); });
+        image.package({2,1,1}, [&]{
+            auto t = image.open(10002);
+            image.append(std::array<uint8_t,4>{2,2,FLOAT,0});
+            image.append(std::array<float,8>{0,1,0,1,1,2,3,4});
+            image.close(t);
+        });
+        image.package({3,2}, [&]{
+            auto p = image.open(10004);
+            image.append(-10.f); image.append(10.f); image.append(uint8_t(2));
+            image.append(1.f); image.append(2.f);
+            image.close(p);
+        });
+        image.package({4}, [&]{ image.constant(UINT8, uint8_t{2}); });
+        image.package({5, 4, 3, 1, 1}, [&]{
+            image.leaf(40008, EFIGenie::Operation_InjectorDeadTimeConfig{0.0f});
+        });
+        image.close(root);
+        image.finish();
+        EFIGenie::ExpanderMain<&variables, Services> runtime;
+        size_t consumed;
+        assert(runtime.Start(image.words.data(), image.bytes(), consumed));
+        runtime.Loop();
+        assert(float(*variables.Get(2)) == 2.5f && float(*variables.Get(3)) == 6);
+        assert(float(*variables.Get(5)) == 6.5f);
+        assert(runtime.InstanceCount() == 0);
+        runtime.Stop();
+    }
+}
+
+int main()
+{
+    Expander();
+    Diagnostics();
+    SyncRoot();
+    Engine();
+    std::puts("E78 diagnostics, expander and 100 engine restarts passed");
+}

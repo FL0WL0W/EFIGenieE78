@@ -4,6 +4,10 @@ Flash-resident EFIGenie application for the MPC5566/e200z6 in the E78 ECU.
 The application uses PPC32 Book E instructions and hardware SPE single-precision
 floating point. Double precision uses software helpers.
 
+The firmware now executes [length-prefixed instructions](INTERPRETER.md)
+directly from the tune. This format requires an updated encoder. Tunes
+from the previous editor format are rejected.
+
 ## Hardware
 
 12692201 - 4 cylinder
@@ -79,7 +83,7 @@ FIFOs 4 and 5 for scanning, and eDMA channels 8 through 11. `Read()` returns
 the latest voltage without waiting for a conversion. Uninitialized channels
 and detected scan faults return zero.
 
-`Operation_Record<float>` takes a period in seconds. Zero samples on each
+The float recorder (`Operation_Record`) takes a period in seconds. Zero samples on each
 `Execute()`. A positive interval of at least one timer tick samples from the
 timer callback even between main-loop iterations. Use interrupt-safe sample
 operations. Late callbacks skip missed periods and keep the original phase.

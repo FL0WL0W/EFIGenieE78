@@ -412,6 +412,10 @@ namespace E78
 			static_cast<const std::uint8_t*>(data);
 		switch (request[0])
 		{
+		case 0x01U:
+		case 0x22U:
+			// Let the tune's PID and DID responders handle these services.
+			return 0U;
 		case 0x10U:
 			if (length != 2U)
 			{
