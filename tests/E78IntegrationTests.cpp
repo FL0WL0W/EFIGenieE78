@@ -33,7 +33,7 @@ namespace
             ReturnCallBack();
             servicing = false;
         }
-        bool Empty() const { return _taskMap.empty(); }
+        bool Empty() const { return PendingTaskCount() == 0; }
     };
 
     struct Digital final : IDigitalService
