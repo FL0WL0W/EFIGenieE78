@@ -10,7 +10,7 @@ Instruction lengths count four-byte words. Other lengths count bytes. Every inst
 | --- | --- |
 | Length | A uint32 counting all bytes from the variable count through the final root, excluding the length word and CRC |
 | Variable count | A uint32 giving the highest available one-based variable ID |
-| Format | A uint32 with the marker 0x45, version 1, index bit count and size bit count in descending byte order. E78 uses `0x45010c14`. |
+| Format | A uint32 with the marker 0x45, version 3, index bit count and size bit count in descending byte order. E78 uses `0x45030c14`. |
 | Operation count | A uint32 giving the number of distinct operation IDs |
 | Operation IDs | One uint32 per distinct operation ID in order of first use, including nested operations |
 | Inputs | One instruction, normally a group |
@@ -33,8 +33,8 @@ Both widths must be positive integers totaling 32 or 64. A 64-bit header occupie
 
 | ID | Payload |
 | --- | --- |
-| 10000 | A child instruction followed by one uint32 ID per argument in the child’s frame order. The child end and package end delimit the ID list. |
-| 10001 | Zero or more complete instructions. The group end delimits its children. |
+| 10000 | A uint32 slot count, that many uint32 variable IDs in frame order, then one complete child instruction. |
+| 10001 | A uint32 count of direct children followed by that many complete instructions. |
 | 10023 | One child. The first argument is the condition and all remaining arguments are passed to the child. |
 | 20012 | A float sampling period in seconds, uint16 record length, two padding bytes and a child with one result slot. |
 | 20014 | A float interval in seconds and one child receiving the current arguments. |
@@ -48,45 +48,48 @@ Both widths must be positive integers totaling 32 or 64. A 64-bit header occupie
 | 40011 | A uint32 OBD-II PID responder ID followed by a uint32 communication service ID. |
 | 40012 | A uint32 UDS DID responder ID followed by a uint32 communication service ID. |
 
+Version 3 adds a four-byte count to each group. Rebuild earlier tunes with the matching editor. An empty group occupies eight bytes on E78. A package around Add with one forwarded input occupies 24 bytes. Its words are the package header, `3`, the three IDs, and the Add header.
+
 ID zero in a package consumes the next caller slot, including for outputs. Positive IDs address the contiguous VariableMap. Groups pass the same frame to each child. Instructions may have at most 255 slots and a path may include up to 16 instructions including its root. These bounds limit temporary stack usage. The loader checks structure, registered operation IDs, input and output positions, and variable ID ranges. The encoder remains responsible for compatible variable types, hardware routing and meaningful calibration values.
 
-Leaf payloads use the registered operation's Config layout. Pad short fields explicitly and zero reserved bytes. The following cases use trailing data.
+Leaf payloads use the registered operation's Config layout. Pad short fields explicitly and zero reserved bytes. Align numeric fields from the start of the tune, including its length word, using the target processor's type alignment. Store the tune at an address that meets the strictest alignment it uses. On E78, double, int64 and uint64 require eight-byte alignment. The following cases use trailing data.
 
 * A constant starts with a one-byte VariableType and three padding bytes, followed by its value. BIGOTHER uses a uint32 length and that many raw bytes. OTHER uses eight bytes.
-* A lookup table starts with X resolution, table type and two reserved bytes. A two-axis table starts with X resolution, Y resolution, table type and one reserved byte. Float axes follow in X then Y order. Each axis must be nondecreasing. Binary search selects the first matching breakpoint for an exact match. Values follow at the element alignment relative to the payload start, with X varying fastest. The firmware reads 64-bit elements from pairs of four-byte words so the payload can start on either word boundary.
+* A lookup table starts with X resolution, table type and two reserved bytes. A two-axis table starts with X resolution, Y resolution, table type and one reserved byte. Float axes follow in X then Y order. Each axis must be nondecreasing. Binary search selects the first matching breakpoint for an exact match. Values follow at their natural alignment with X varying fastest.
 * A polynomial stores float minimum and maximum, uint8 coefficient count, three padding bytes and the coefficients in ascending power order. The count includes the constant. The FIR filter stores float sample period, uint16 order, two reserved bytes and that many float coefficients.
 * CAN pack begins with eight base bytes in frame order. Both pack and parse then have a uint8 field count, three padding bytes and that many Field records. Use the target ABI for CAN identifier and flag bitfields.
 * Universal 1x has a one-byte edge mode, three reserved bytes and a float position. BothEdges stores rising then falling positions.
 
 ## Adding an operation
 
-Declare the calibration layout beside the operation. Derive from `ConfiguredOperation<ConfigType>` to read that calibration through `Configuration()`. Operations that only use their arguments can stand alone.
+Declare the calibration layout beside the operation. The binder infers the layout from a public `_config` reference. An operation that only uses its arguments can omit this member.
 
 ```cpp
 struct LowPassConfig
 {
     float Alpha;
 
-    bool Valid() const { return Alpha >= 0 && Alpha <= 1; }
+    bool Validate() const { return Alpha >= 0 && Alpha <= 1; }
 };
 
-struct LowPass : OperationArchitecture::ConfiguredOperation<LowPassConfig>
+struct LowPass
 {
+    const LowPassConfig &_config;
     float Previous = 0;
 
     float Execute(float x)
     {
-        Previous += Configuration().Alpha * (x - Previous);
+        Previous += _config.Alpha * (x - Previous);
         return Previous;
     }
 };
 ```
 
-Register with `Bind<LowPass>(id)` in ascending ID order. The adapter infers `OperationSignature{returns, parameters}` from `Execute`. A void return adds zero outputs and a tuple adds one per element. A variable-length config can define `bool Valid(size_t bytes) const` to check its trailing data at load time. Use `Instance<LowPass>` when testing configured operations directly. The inherited type alias `LowPass::Config` names `LowPassConfig`.
+Register with `Bind<LowPass>(id)` in ascending ID order. The adapter infers `OperationSignature{returns, parameters}` from `Execute`. A void return adds zero outputs and a tuple adds one per element. For direct tests, construct `LowPass filter{config}` and keep the config alive for the lifetime of the filter. Generic code can use `Binding::Config<Op>` to get the type of the calibration.
 
-An operation that only needs setup can define `Initialize()` and omit `Execute()`. Its signature is `{0, 0}`. Initialization runs once after validation, in sibling order with children before their parents. Returning false from `Initialize()` aborts startup.
+An operation that only needs setup can define `Initialize()` and omit `Execute()`. Its signature is `{0, 0}`. Returning false from `Initialize()` aborts startup.
 
-The binder uses `std::is_empty_v<Op>` for plain operations. A configured operation already inherits one pointer. C++17 requires all data members of a standard-layout class to be declared in the same class in its hierarchy. Adding `Previous` in the example makes `LowPass` non-standard-layout, so the binder keeps its instance between calls. A configured operation that only reads calibration, such as the FIR filter, runs with a temporary instance. For a stateful operation with an explicit constructor taking `const Config *`, `Bind` constructs the instance directly.
+The binder uses `std::is_empty_v<Op>` for plain operations. For configured operations it checks whether the operation is larger than one pointer. Adding `Previous` makes `LowPass` persistent. An operation containing only the config reference, such as the FIR filter, runs as a temporary. Extra alignment can also increase the size. An operation with a custom `Create` factory always gets a persistent instance.
 
 The compile-time registries are in `OperationRegistry.h`, `EmbeddedIOOperationRegistry.h`, `ReluctorOperationRegistry.h` and `EFIGenieOperationRegistry.h`. Use `Operation` for a validated instruction inside a loaded tune.
 
@@ -146,33 +149,25 @@ return MakeOperations(
 
 `Execute` is the only required method for an ordinary typed operation. The binder detects the other lifecycle methods at compile time.
 
-1. Keep constructors limited to binding configuration and setting default state. A constructor can run even if another instruction later fails validation.
-2. Put field checks in `Config::Valid() const`. For variable-length data, use `Config::Valid(size_t bytes) const` and check lengths before reading trailing arrays. `ConfiguredOperation` delegates to the config by default.
-3. When validation needs a service, define `bool Valid() const` on the operation. Call `Configuration().Valid()` to include the config checks. For a variable-length config, take the byte count and pass it through. Keep validation free of side effects.
-4. Use `void Initialize()` for setup or `bool Initialize()` when setup can fail. The interpreter calls it once per instruction after every root passes validation. Children initialize before parents. A stateless operation receives a temporary instance, so keep any state needed by callbacks in a persistent operation.
-5. Release acquired resources in the destructor. It must also handle an instance whose initializer failed or never ran.
+1. Put field checks in `bool Validate() const` on the config. For trailing arrays or embedded instructions, use `bool Validate(size_t size) const`. The size includes payload padding and excludes the enclosing instruction header. Check lengths before reading arrays. For embedded instructions, declare the config as `template<const Interpreter *Owner>` and use `const MyConfig<Owner> &_config` on the operation. Validate each child in storage order and verify where it ends. A recorder calls `SampleOperation().Validate({1, 0})` to require one output and no inputs.
+2. Compute dynamic signatures in `OperationSignature() const` on the operation. Signature queries can use a temporary operation before construction, so keep them independent of runtime state and hardware. Keep constructors free of hardware setup.
+3. After all persistent instances have been created, the loader calls `bool Validate() const` on operations that define it. This method can inspect constructed state and query services. For example, a recorder checks its allocated frames and timer range here. Stateless operations receive temporary instances.
+4. Only after both passes succeed, use `void Initialize()` for setup or `bool Initialize()` when setup can fail. Each parent initializes its children once in storage order. Keep any state needed by callbacks in a persistent operation.
+5. Release acquired resources in the destructor. Handle temporary operations and instances whose initializer failed or never ran.
 
-For example, the recorder checks the length and period in its config. Its operation checks that the period fits the timer before allocating the history buffer or scheduling the first sample.
-
-```cpp
-bool Valid() const
-{
-    return Configuration().Valid() &&
-           Configuration().Period * TimerService->GetTicksPerSecond() < 4294967296.0f;
-}
-```
-
-Declare `static constexpr OperationSignature ChildSignature{0, 1};` for a child that takes one input and returns nothing. A recorder expects `{1, 0}`. To forward the entire child layout unchanged, declare `static constexpr OperationEntry::Forward ChildSignature{};`. A fixed child follows the parent's config immediately. The loader checks its bounds before calling the parent validator.
-
-## Inline operations
+## Groups, conditions and packages
 
 `CoreOperations<Variables, Services::Interpreter>` registers package, group and condition alongside the arithmetic and table operations. Only `Operation_Package` uses the variable map. Bind the same map that the tune initializes before calling `Interpreter::Load`.
 
-These operations use temporary config views over the instruction header. The views add no bytes to the tune or persistent instances. The interpreter checks child boundaries using `ChildLayout`. A package permits data after its child and checks its variable IDs in `Valid(const Validation &)`. Group children must agree on the direction of each shared argument. The longest compatible child determines the group signature. An empty group has signature `{0, 0}`.
+Group reads a 32-bit count from its config. Each nested group counts as one child. Validation checks that the indicated children fill the payload exactly. Condition reads the child header directly from its payload and checks that exactly one child fills it.
 
-Typed operations need no signature declaration. Raw operations use `void Execute(Variable **args)` and either declare a fixed signature such as `static constexpr OperationSignature Signature{1, 2};` or compute `OperationSignature Signature() const` after configuration validation.
+Package reads `Count` from its fixed config and the IDs immediately after it. The first validation pass checks that the count fits, that the child fills the rest of the package, and that the number of IDs matches the child signature. The second pass checks IDs against the variable map.
 
-Inline operations implement `OperationSignature Signature(OperationSignature child) const`. Returns normally precede inputs. A condition prepends its Boolean input, so a conditional Add has the frame `[condition, result, left, right]` and the signature `{1, 3, 1}`. The third field, `FirstReturn`, lets a package distinguish the result from the condition. Binding the condition to a variable removes that leading input. A package with IDs `{1, 0, 2, 3}` therefore exposes only one return. These signatures exist during validation and add no fields to instructions or operation instances.
+Group children must agree on the direction of each shared argument. The longest compatible child determines the group signature. An empty group has signature `{0, 0}`.
+
+Typed operations need no signature declaration. Raw operations use `void Execute(Variable **args)` and either declare a fixed signature such as `static constexpr OperationSignature Signature{1, 2};` or compute `OperationArchitecture::OperationSignature OperationSignature() const` after configuration validation.
+
+Returns normally precede inputs. A condition prepends its Boolean input, so a conditional Add has the frame `[condition, result, left, right]` and the signature `{1, 3, 1}`. The third field, `FirstReturn`, lets a package distinguish the result from the condition. Binding the condition to a variable removes that leading input. A package with IDs `{1, 0, 2, 3}` therefore exposes only one return. These signatures exist during validation and add no fields to instructions or operation instances.
 
 ## Ownership and lifecycle
 
@@ -192,15 +187,15 @@ Multiple outputs return a tuple. You can also write `capture.Execute<std::tuple<
 
 The typed call builds a temporary frame with outputs first, followed by inputs. Match the slot count and layout validated at load time. Use `Execute(frame)` with a `Variable **` for custom layouts, shared slots or inputs that the operation modifies in place.
 
-For a configured operation with a child, the config accessor derives the validated child address from `this + 1`. For example, ignition calls `Configuration().template Output<Interpreter>().Execute(true)`. The injector prime instruction has no payload, so its instance stores the child address directly. A child-bearing config must remain adjacent to its child for the lifetime of the instance.
+A config accessor locates the child within the instruction. For example, ignition calls `_config.Output().Execute(true)`. The injector prime config starts with its child's instruction header. Keep the config and its child together for the lifetime of the instance.
 
-The interpreter checks instruction boundaries and counts persistent instances, then allocates a sorted array of full instruction and instance pointers. It constructs each persistent operation once, validates the entire tune, and initializes the same instances. A failure discards the tune and releases owned resources. Hardware writes already made by an initializer may persist. On MPC5566 the row costs eight bytes, plus the operation and allocator overhead. Ordinary stateless operations, packages, groups and conditions have no entry.
+The interpreter validates the tune, records instruction boundaries and counts persistent instances. It then allocates a sorted array of instruction and instance pointers, constructs the persistent operations, validates operations in storage order and initializes the roots. A failure discards the tune and releases owned resources. Hardware writes already made by an initializer may persist. On MPC5566 the row costs eight bytes, plus the operation and allocator overhead. Ordinary stateless operations, packages, groups and conditions have no entry.
 
-At load time the interpreter resolves the ID table against the sorted registry in flash, rejects duplicates and unsupported IDs, and validates each instruction index. The RAM dispatch array contains one function pointer per ID in tune order, costing four bytes per distinct ID on MPC5566. Execution indexes the array directly. Validation, initialization, overrides and teardown can still use the original IDs in flash. The separate instance lookup keeps its cursor and binary search fallback.
+At load time the interpreter resolves the ID table against the sorted registry in flash, rejects duplicates and unsupported IDs, and validates each instruction index. The RAM dispatch array contains one function pointer per ID in tune order, costing four bytes per distinct ID on MPC5566. Execution indexes the array directly. Validation, initialization and teardown can still use the original IDs in flash. The separate instance lookup keeps its cursor and binary search fallback.
 
 Each interpreter shares one lock-free atomic cursor across foreground and callback executions. It hints at the next instance row. Each lookup reads the hint once, checks the adjacent keys, and searches only the earlier or later rows if needed. An interrupt can change which lookup is fast without changing which instance is selected. The cursor does not synchronize operation state or variable access. Stop all readers before changing the instance array.
 
-Override and Reset are foreground API calls for quiescent readers only. Override borrows a word-aligned, validated payload of the same padded length and signature. Keep that storage alive and unchanged until reset, rebinding or stop. Stateful operations keep their state. Stateless overrides insert a temporary row and Reset removes it. The array retains its capacity until stop. Changes to operation identity, routing and child wiring require a tune restart. No editor offset command is implemented.
+Keep the tune bytes unchanged while the interpreter is running. Load the updated tune to change its calibration or operations.
 
 Stop the running tune before writing flash. The E78 foreground loop handles queued editor requests between walks. Shutdown requires a running timer interrupt so queued task cancellations can complete. Hardware timing and repeated burns still need bench verification.
 

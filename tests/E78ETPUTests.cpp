@@ -99,8 +99,8 @@ namespace
         for (int i = 0; i < (duplicate ? 2 : 1); ++i)
         {
             auto parent = image.open(ignition ? 40006 : 40007);
-            if (ignition) image.append(Operation_EngineScheduleIgnitionConfig{180});
-            else image.append(Operation_EngineScheduleInjectionConfig{180, Middle});
+            if (ignition) image.append(Operation_EngineScheduleIgnitionConfig<&interpreter>{180});
+            else image.append(Operation_EngineScheduleInjectionConfig<&interpreter>{180, Middle});
             image.leaf(child, Operation_DigitalPinWriteConfig{pin, flags, 0});
             image.close(parent);
             roots[i].Signature = {2, uint8_t(ignition ? 5 : 4)};

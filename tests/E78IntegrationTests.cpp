@@ -125,27 +125,27 @@ namespace
         assert(!registry.TryGet<ICommunicationService>(0));
 
         Image image(2);
-        image.leaf(10001);
-        const auto init = image.open(10001);
+        image.leaf(10001, Operation_GroupConfig<&interpreter>{0});
+        const auto init = image.openGroup(7);
         const auto channel = image.leaf(20033, Operation_CreateISOTPServiceConfig{1, {0x7e0, 0}, {0x7e8, 0}});
         image.leaf(40011, EFIGenie::Operation_CreateOBD2PIDResponderConfig{1, 1});
         image.leaf(40012, EFIGenie::Operation_CreateUDSDIDResponderConfig{1, 1});
         const auto secondPID = image.leaf(40011, EFIGenie::Operation_CreateOBD2PIDResponderConfig{2, 7});
         const auto platformPID = image.open(40009);
-        image.append(EFIGenie::Operation_RegisterPIDConfig{2, 0x0c, {}});
+        image.append(EFIGenie::Operation_RegisterPIDConfig<&interpreter>{2, 0x0c, {}});
         image.constant(UINT8, uint8_t{42});
         image.close(platformPID);
         const auto pid = image.open(40009);
-        image.append(EFIGenie::Operation_RegisterPIDConfig{1, 0x0c, {}});
+        image.append(EFIGenie::Operation_RegisterPIDConfig<&interpreter>{1, 0x0c, {}});
         image.package({0, 1, 2}, [&] { image.leaf(10012); });
         image.close(pid);
         const auto did = image.open(40010);
-        image.append(EFIGenie::Operation_RegisterDIDConfig{1, 0xf190, {}});
+        image.append(EFIGenie::Operation_RegisterDIDConfig<&interpreter>{1, 0xf190, {}});
         const auto source = image.constant(UINT16, uint16_t{0x1234});
         image.close(did);
         image.close(init);
         image.constant(BOOLEAN, true);
-        image.leaf(10001);
+        image.leaf(10001, Operation_GroupConfig<&interpreter>{0});
         image.finish();
 
         const uint8_t request[] = {1, 0x0c};
@@ -229,7 +229,7 @@ namespace
         image.close(did);
         image.close(init);
         image.constant(BOOLEAN, true);
-        image.leaf(10001);
+        image.leaf(10001, Operation_GroupConfig<&interpreter>{0});
         image.finish();
         assert(!engine.Start(image.config.data(), image.bytes(), consumed));
         stopped();
@@ -238,8 +238,8 @@ namespace
     void SyncRoot()
     {
         Image image(1);
-        image.leaf(10001);
-        image.leaf(10001);
+        image.leaf(10001, Operation_GroupConfig<&interpreter>{0});
+        image.leaf(10001, Operation_GroupConfig<&interpreter>{0});
         image.leaf(20002, Operation_DigitalPinReadConfig{1, 0, 0});
         image.package({1}, [&]{ image.leaf(20009); });
         image.finish();
@@ -262,7 +262,7 @@ namespace
     void Engine()
     {
         Image image(7);
-        auto inputs = image.open(10001);
+        auto inputs = image.openGroup(5);
         image.package({1}, [&]{ image.leaf(20009); });
         image.package({2}, [&]{ image.constant(FLOAT, 0.1f); });
         size_t recorder;
@@ -271,12 +271,12 @@ namespace
         });
         image.package({4}, [&]{
             auto rec = image.open(20012);
-            image.append(Operation_RecordConfig{0.01f,8,0});
+            image.append(Operation_RecordConfig<&interpreter>{0.01f,8,0});
             image.leaf(20009);
             image.close(rec);
         });
         auto rx = image.open(20015);
-        image.append(Operation_CANReadDataConfig{{12,0}});
+        image.append(Operation_CANReadDataConfig<&interpreter>{{12,0}});
         image.package({5,0}, [&]{
             auto parse = image.open(20017);
             image.append(uint8_t(1));
@@ -291,6 +291,7 @@ namespace
             image.close(prime);
         });
         image.constant(BOOLEAN, true);
+        const auto finalPackage = image.words.size();
         image.package({6,1}, [&]{ image.leaf(20011); });
         image.finish();
         EFIGenie::EngineMain<&variables, Services> engine;
@@ -351,7 +352,7 @@ namespace
         assert(!engine.Start(oversized.config.data(), oversized.bytes(), consumed));
         assert(!engine.StateBytes() && !variables.Get(1) && !digital.interrupt);
 
-        image.words[image.words.size()-1] = 99;
+        image.words[finalPackage + 3] = 99; // Second variable ID.
         image.finish();
         assert(!engine.Start(image.config.data(), image.bytes(), consumed));
         assert(!consumed && !variables.Get(1) && digital.init == initializations && !digital.interrupt);
@@ -362,7 +363,7 @@ namespace
     void Expander()
     {
         Image image(5);
-        auto root = image.open(10001);
+        auto root = image.openGroup(5);
         image.package({1}, [&]{ image.constant(FLOAT, 0.5f); });
         image.package({2,1,1}, [&]{
             auto t = image.open(10002);
