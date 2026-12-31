@@ -41,7 +41,7 @@ Both widths must be positive integers totaling 32 or 64. A 64-bit header occupie
 | 20015 | A CAN identifier and a child receiving a CAN frame. |
 | 20033 | A uint32 communication service ID, then the listen and transmit CAN identifiers (one CANIdentifier_t each). |
 | 40002 | A child receiving an output level. |
-| 40006 | A float TDC and a child receiving an output level. |
+| 40006 | A nonzero uint32 count, that many strictly increasing float TDC angles in [0, 720), then one output child per physical coil. |
 | 40007 | A float TDC, uint8 injection position mode, three padding bytes and a child receiving an output level. |
 | 40009 | A uint32 PID responder ID, an 8-bit OBD-II PID, three padding bytes and a child returning one value without parameters. |
 | 40010 | A uint32 DID responder ID, a 16-bit UDS DID, two padding bytes and a child returning one value without parameters. |

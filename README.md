@@ -108,17 +108,35 @@ Relay and oxygen sensor heater routes are not injector drivers. X1-52 and
 X1-53 remain GPIO because B12 and A0 are in use by DSI. Input interrupts
 cannot take over an eTPU channel already in use as an output.
 
-The shared loader adds a pulse function in slot 3 of the bundled Set 1
-image. At 128 MHz the two TCR1 counters run at 8 MHz. Each counter is
+The shared loader adds single and queued pulse functions in slots 3 and 4
+of the bundled Set 1 image. At 128 MHz the two TCR1 counters run at 8 MHz. Each counter is
 synchronized to the main timer separately. The half-wrap scheduling
 window is about 1.05 s. The scheduler retries distant targets on subsequent
 loops. A late start uses a greater-or-equal match. Injection duration and
 ignition dwell bounds use the captured start. Each pulse has a hardware
 closing deadline, including a renewable deadline at continuous duty.
-The CPU schedules the next pulse after closure, so a gap shorter than a
-loop can delay the next start. Capture times refer to eTPU edges. DSI
+Injection still requires the CPU to schedule the next pulse after closure.
+Capture times refer to eTPU edges. DSI
 serialization and driver delays occur downstream. PWM readback reports
 configured output timing. PWM input capture is not provided by this router.
+
+Build the tune with the matching editor. Ignition now groups all TDC
+angles on a pin under one scheduler. Each ignition submission includes the
+current pulse plus the maximum number of sparks on that coil in a 360°
+window. A wasted-spark pair gets two pulses and an even-fire V8 distributor
+gets five. Crank-only operation counts distinct phases modulo 360°. Updates
+replace the queued edges and cannot restart a dwell in progress. The eTPU
+arms each subsequent pair on the preceding falling match. A stale submission
+leaves the live queue intact. A disable or sync-loss command clears the tail
+while allowing an active dwell to finish. Without a command the finite
+queue runs out, so the CPU must still refresh it before the last dwell.
+
+The 4 KiB parameter RAM fits 4 global words, 64 ordinary 12-word frames and
+eight 30-word queue slots. Each ignition channel uses one slot for up to
+five pulses or two adjacent slots for six through nine pulses. The firmware
+reserves space for both sync modes and rejects an unsupported depth or an
+unavailable slot during tune initialization. At low speed only the prefix
+that fits the hardware half-wrap window is submitted.
 
 Startup checks both engines with the pads disconnected on A17 and B28,
 then initializes outputs low before enabling their pads or starting DSI.

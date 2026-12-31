@@ -12,7 +12,9 @@ namespace
     constexpr uint32_t mask = 0xffffff;
     struct Channel
     {
-        uint32_t frame[FrameWords]{};
+        bool queued = false;
+        unsigned words = FrameWords;
+        uint32_t frame[QueueWords(MaxFollowing)]{};
         uint32_t matchA = 0;
         uint32_t matchB = 0;
         bool armedA = false;
@@ -22,12 +24,12 @@ namespace
 
         void Run(unsigned entry, uint32_t capture = 0)
         {
-            unsigned pc = Entry(entry);
+            unsigned pc = Entry(entry, queued);
             uint32_t a = 0;
             uint32_t p = frame[0];
             bool negative = false;
             bool zero = false;
-            for (unsigned i = 0; i < 80; ++i)
+            for (unsigned i = 0; i < 180; ++i)
             {
                 assert(pc >= Base && pc - Base < std::size(Code));
                 const auto word = Code[pc++ - Base];
@@ -43,7 +45,7 @@ namespace
                 else if (format == 12 || format == 13)
                 {
                     const auto index = word & 127;
-                    assert(index < FrameWords && (word & 0xf00) == 0xa00);
+                    assert(index < words && (word & 0xf00) == 0xa00);
                     if (word & (1 << 20)) frame[index] = word & 128 ? p : 0;
                     else p = frame[index];
                 }
@@ -75,6 +77,88 @@ namespace
 
 int main()
 {
+    // Exercise the actual HSR, rise and fall threads with no CPU updates
+    // between up to nine pulses. Both the match times and Sequence wrap at 24 bits.
+    for (unsigned count = 0; count <= MaxFollowing; ++count)
+    {
+        Channel channel{true, QueueWords(count)};
+        auto *f = channel.frame;
+        channel.Run(Low + 2);
+        f[Command] = Arm;
+        f[Expected] = f[Sequence] = mask - 1;
+        f[Start] = mask - 250;
+        f[End] = f[Start] + 100;
+        f[Minimum] = 90;
+        f[Maximum] = 120;
+        f[Count] = count;
+        for (unsigned i = 0; i < count; ++i)
+        {
+            const auto slot = count - 1 - i;
+            f[Start1 + 4 * slot] = (f[Start] + (i + 1) * 200) & mask;
+            f[End1 + 4 * slot] = (f[End] + (i + 1) * 200) & mask;
+        }
+        channel.Run(7);
+        for (unsigned i = 0; i <= count; ++i)
+        {
+            assert(channel.armedA && !channel.armedB && f[LiveCount] == count - i);
+            assert(channel.matchA == ((f[Start] + 200 * i) & mask));
+            channel.armedA = false;
+            channel.pendingA = true;
+            channel.Run(16, (channel.matchA + 15) & mask);
+            assert(channel.armedB && channel.matchB == ((f[On] + 90) & mask));
+            f[Count] = 0;
+            channel.Run(7); // stale sequence must not discard the live queue
+            assert(f[LiveCount] == count - i);
+            channel.armedB = false;
+            channel.pendingB = true;
+            channel.Run(12, channel.matchB);
+            assert(f[Sequence] == 2 * i && f[Off] == channel.matchB);
+        }
+        assert(!channel.armedA && !channel.armedB);
+    }
+    {
+        Channel channel{true, QueueWords(1)};
+        auto *f = channel.frame;
+        channel.Run(High + 2);
+        f[Command] = Arm;
+        f[Start] = 100;
+        f[End] = 200;
+        f[Minimum] = 80;
+        f[Maximum] = 120;
+        f[Count] = 1;
+        f[Start1] = 300;
+        f[End1] = 400;
+        channel.Run(7);
+        channel.armedA = false;
+        channel.Run(16, 100);
+        f[Expected] = 1;
+        f[Command] = Adjust;
+        f[Start1] = 325;
+        f[End1] = 425;
+        channel.Run(7);
+        channel.armedB = false;
+        channel.Run(12, 200);
+        assert(channel.armedA && channel.matchA == 325);
+        channel.armedA = false;
+        channel.pendingA = true;
+        f[Expected] = 2;
+        f[Command] = Cancel;
+        channel.Run(7);
+        channel.Run(16, 325);
+        assert(channel.armedB && channel.matchB == 425);
+        f[Command] = Adjust;
+        f[Expected] = 3;
+        f[End] = 425;
+        channel.Run(7);
+        assert(f[LiveCount] == 1);
+        f[Command] = Cancel;
+        f[Expected] = 4;
+        channel.Run(7);
+        assert(!f[LiveCount] && channel.armedB && channel.matchB == 425);
+        channel.armedB = false;
+        channel.Run(12, 425);
+        assert(!channel.armedA && !channel.armedB);
+    }
     // An edge has the same timestamp regardless of IRQ latency, including
     // across a TCR1 wrap, a 32-bit timer wrap and a capture of exactly zero.
     for (uint32_t offset : {0u, 1u, 0xfff123u, 0xfffffedcu})

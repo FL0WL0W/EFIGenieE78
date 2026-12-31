@@ -5,6 +5,7 @@
 #include "MPC5xxxETPUPwmService.h"
 #include "InstructionImage.h"
 #include <cassert>
+#include <limits>
 
 using namespace EmbeddedIOServices;
 using namespace OperationArchitecture;
@@ -16,7 +17,8 @@ namespace
 {
     struct Timer : ITimerService
     {
-        tick_t GetTick() override { return 0; }
+        tick_t now = 0;
+        tick_t GetTick() override { return now; }
         tick_t GetTicksPerSecond() override { return 1000000; }
         void ScheduleCallBack(tick_t) override { assert(false); }
     } timer;
@@ -30,6 +32,9 @@ namespace
         float width = 0;
         Capture capture{};
         Pulse pulse{};
+        Edges next[MaxFollowing]{};
+        unsigned following = 0;
+        unsigned capacity = 0;
         unsigned schedules = 0;
         unsigned cancellations = 0;
         bool Synchronize(ITimerService &) override { return true; }
@@ -53,19 +58,24 @@ namespace
             p = period;
             w = width;
         }
-        bool Acquire(uint16_t channel, bool inverted) override
+        bool Acquire(uint16_t channel, bool inverted, unsigned depth) override
         {
             assert(last == channel && level == inverted);
             if (owner != 0xffff) return false;
+            capacity = depth;
             owner = channel;
             capture = {};
             return true;
         }
         void Release(uint16_t channel) override { assert(owner == channel); owner = 0xffff; }
         Capture Captures(uint16_t channel) const override { assert(owner == channel); return capture; }
-        bool Schedule(uint16_t channel, uint32_t sequence, const Pulse &p) override
+        bool Schedule(uint16_t channel, uint32_t sequence, const Pulse &p,
+                      const Edges *edges, unsigned count) override
         {
             assert(owner == channel && sequence == capture.Sequence);
+            assert(count <= capacity && capacity <= MaxFollowing);
+            following = count;
+            for (unsigned i = 0; i < count; ++i) next[i] = edges[i];
             pulse = p;
             ++schedules;
             return true;
@@ -91,7 +101,8 @@ namespace
     InstructionImage image;
     Operation<&interpreter> scheduler;
 
-    bool Load(bool ignition, uint16_t pin, uint8_t flags = 0, uint32_t child = 20007, bool duplicate = false)
+    bool Load(bool ignition, uint16_t pin, uint8_t flags = 0, uint32_t child = 20007,
+              bool duplicate = false, std::initializer_list<float> angles = {180.f})
     {
         interpreter.Clear();
         image = {};
@@ -99,7 +110,11 @@ namespace
         for (int i = 0; i < (duplicate ? 2 : 1); ++i)
         {
             auto parent = image.open(ignition ? 40006 : 40007);
-            if (ignition) image.append(Operation_EngineScheduleIgnitionConfig<&interpreter>{180});
+            if (ignition)
+            {
+                image.append(Operation_EngineScheduleIgnitionConfig<&interpreter>{uint32_t(angles.size())});
+                for (float angle : angles) image.append(angle);
+            }
             else image.append(Operation_EngineScheduleInjectionConfig<&interpreter>{180, Middle});
             image.leaf(child, Operation_DigitalPinWriteConfig{pin, flags, 0});
             image.close(parent);
@@ -159,6 +174,8 @@ int main()
     assert(driver.pulse.Timing == IETPUService::Mode::PreciseTimestamp);
     const tick_t dwell = pos.CalculatedTick + 47000;
     assert(driver.pulse.On == dwell && driver.pulse.Off == dwell + 3000);
+    assert(driver.capacity == 1 && driver.following == 1);
+    assert(driver.next[0].On == dwell + 100000 && driver.next[0].Off == dwell + 103000);
     assert(driver.pulse.MinimumWidth == 2500 && driver.pulse.MaximumWidth == 3500);
     driver.capture = {dwell + 800, 0, 1};
     scheduler.Execute<tick_t, tick_t>(pos, true, .003f, 0.f, .0005f);
@@ -171,6 +188,82 @@ int main()
     pos.Synced = false;
     scheduler.Execute<tick_t, tick_t>(pos, true, .003f, 0.f, .0005f);
     assert(driver.cancellations == 2);
+    assert(!Load(true, 201, 0, 20007, false, {}));
+    assert(!Load(true, 201, 0, 20007, false, {180, 180}));
+    assert(!Load(true, 201, 0, 20007, false, {360, 0}));
+    assert(!Load(true, 201, 0, 20007, false, {720}));
+    assert(!Load(true, 201, 0, 20007, false, {std::numeric_limits<float>::quiet_NaN()}));
+    assert(!Load(true, 201, 0, 20007, true));
+    assert(!Load(true, 201, 0, 20007, false, {0, 20, 40, 60, 80, 100, 120, 140, 160}));
+    assert(driver.owner == 0xffff);
+
+    // 100 ticks/degree. The first dwell crosses timer wrap.
+    const tick_t origin = 0xfffff000;
+    pos.Synced = true;
+    pos.Sequential = true;
+    pos.PositionDot = 10000;
+    pos.Position = 0;
+    timer.now = pos.CalculatedTick = origin;
+    const auto run = [&] { scheduler.Execute<tick_t, tick_t>(pos, true, .003f, 0.f, .0005f); };
+    assert(Load(true, 201, 0, 20007, false, {60, 420}));
+    run();
+    assert(driver.capacity == 1 && driver.following == 1);
+    assert(driver.pulse.On == origin + 3000 && driver.pulse.Off == origin + 6000);
+    assert(driver.next[0].On == origin + 39000 && driver.next[0].Off == origin + 42000);
+    pos.Sequential = false;
+    run();
+    assert(driver.following == 1 && driver.next[0].Off == origin + 42000);
+
+    assert(Load(true, 201, 0, 20007, false, {60, 150, 240, 330, 420, 510, 600, 690}));
+    for (const bool sequential : {false, true})
+    {
+        pos.Sequential = sequential;
+        run();
+        assert(driver.capacity == 4 && driver.following == 4);
+        assert(driver.pulse.On == origin + 3000 && driver.pulse.Off == origin + 6000);
+        for (unsigned i = 0; i < driver.following; ++i)
+        {
+            assert(driver.next[i].On == origin + 12000 + i * 9000);
+            assert(driver.next[i].Off == origin + 15000 + i * 9000);
+        }
+    }
+    // No foreground execution until the third dwell is already in progress.
+    driver.capture = {origin + 21000, origin + 15000, 5};
+    timer.now = pos.CalculatedTick = origin + 22000;
+    pos.Position = 220;
+    run();
+    assert(driver.pulse.On == origin + 21000 && driver.pulse.Off == origin + 24000);
+    assert(driver.next[0].On == origin + 30000 && driver.next[3].Off == origin + 60000);
+    scheduler.Execute<tick_t, tick_t>(pos, true, .003f, 10.f, .0005f);
+    assert(driver.pulse.Off == origin + 23500 && driver.next[0].Off == origin + 32000);
+    driver.capture = {origin + 21000, origin + 23500, 6};
+    timer.now = origin + 30300;
+    run();
+    assert(driver.pulse.On == timer.now && driver.pulse.Off == origin + 33000);
+    timer.now = origin + 30600;
+    run();
+    assert(driver.pulse.On == origin + 39000 && driver.pulse.Off == origin + 42000);
+    const auto cancels = driver.cancellations;
+    pos.Synced = false;
+    run();
+    assert(driver.cancellations == cancels + 1);
+
+    // Uneven spacing and different numbers of phases in crank-only mode.
+    pos.Synced = true;
+    pos.Position = 0;
+    timer.now = pos.CalculatedTick = 1000;
+    assert(Load(true, 201, 0, 20007, false, {60, 220, 455, 520}));
+    run();
+    assert(driver.following == 3 && driver.capacity == 4);
+    assert(driver.pulse.Off == 7000 && driver.next[0].Off == 23000 &&
+           driver.next[1].Off == 46500 && driver.next[2].Off == 53000);
+    pos.Sequential = false;
+    run();
+    assert(driver.following == 4 && driver.next[0].Off == 10500);
+    assert(driver.next[1].Off == 17000 && driver.next[2].Off == 23000);
+    timer.now += 36000;
+    run();
+    assert(driver.cancellations == cancels + 2);
     interpreter.Clear();
     assert(driver.owner == 0xffff);
 }
