@@ -152,25 +152,34 @@ int main()
     pos.CalculatedTick = 0xfffff000;
     assert(Load(false, 303, 1));
     assert(driver.owner == 44 && driver.level);
-    scheduler.Execute<tick_t, tick_t>(pos, true, .004f, 0.f);
+    const auto injection = [&](bool enable) { return scheduler.Execute<tick_t, tick_t>(pos, enable, .004f, 0.f); };
+    const auto none = std::make_tuple(0u, 0u);
+    assert(injection(true) == none);
     assert(driver.pulse.Timing == IETPUService::Mode::ConstantPulseWidth);
     const tick_t start = pos.CalculatedTick + 48000;
     assert(driver.pulse.On == start && driver.pulse.Off == start + 4000);
     pos.CalculatedTick += 48030;
     pos.Position = 172.908f;
     driver.capture = {start + 30, 0, 1};
-    scheduler.Execute<tick_t, tick_t>(pos, true, .004f, 0.f);
+    assert(injection(true) == none);
     assert(driver.pulse.Off == start + 4030);
     scheduler.Execute<tick_t, tick_t>(pos, true, .105f, 0.f);
     assert(driver.pulse.Timing == IETPUService::Mode::RefreshDeadline);
-    scheduler.Execute<tick_t, tick_t>(pos, false, .004f, 0.f);
+    assert(injection(false) == none);
+    // A continuous pulse ended after another TCR1 wrap, after cancellation.
+    driver.capture = {start + 30 + 0x10000000, start + 0x10001000, 2};
+    const auto previous = std::make_tuple(start + 30, start + 0x10001000);
+    assert(injection(false) == previous);
+    driver.capture.Off += 0x10000000;
+    assert(injection(false) == previous);
     assert(driver.cancellations == 1);
 
     pos.CalculatedTick = 0xfffff000;
     pos.Position = 0;
     assert(Load(true, 201));
     assert(driver.owner == 52 && !driver.level);
-    scheduler.Execute<tick_t, tick_t>(pos, true, .003f, 0.f, .0005f);
+    const auto ignition = [&] { return scheduler.Execute<tick_t, tick_t>(pos, true, .003f, 0.f, .0005f); };
+    assert(ignition() == none);
     assert(driver.pulse.Timing == IETPUService::Mode::PreciseTimestamp);
     const tick_t dwell = pos.CalculatedTick + 47000;
     assert(driver.pulse.On == dwell && driver.pulse.Off == dwell + 3000);
@@ -182,11 +191,14 @@ int main()
     assert(driver.pulse.Off == dwell + 3300);
     scheduler.Execute<tick_t, tick_t>(pos, true, .003f, -10.f, .0005f);
     assert(driver.pulse.Off == dwell + 4300);
-    driver.capture = {dwell + 800, dwell + 4300, 2};
-    scheduler.Execute<tick_t, tick_t>(pos, true, .003f, 0.f, .0005f);
+    driver.capture = {dwell + 800, dwell + 4300, 2, dwell + 800};
+    const auto spark = std::make_tuple(dwell + 800, dwell + 4300);
+    assert(ignition() == spark);
     assert(driver.pulse.On == dwell + 100000);
+    driver.capture = {dwell + 100000, dwell + 4300, 3, dwell + 800};
+    assert(ignition() == spark);
     pos.Synced = false;
-    scheduler.Execute<tick_t, tick_t>(pos, true, .003f, 0.f, .0005f);
+    assert(ignition() == spark);
     assert(driver.cancellations == 2);
     assert(!Load(true, 201, 0, 20007, false, {}));
     assert(!Load(true, 201, 0, 20007, false, {180, 180}));
@@ -204,7 +216,7 @@ int main()
     pos.PositionDot = 10000;
     pos.Position = 0;
     timer.now = pos.CalculatedTick = origin;
-    const auto run = [&] { scheduler.Execute<tick_t, tick_t>(pos, true, .003f, 0.f, .0005f); };
+    const auto &run = ignition;
     assert(Load(true, 201, 0, 20007, false, {60, 420}));
     run();
     assert(driver.capacity == 1 && driver.following == 1);
@@ -228,17 +240,17 @@ int main()
         }
     }
     // No foreground execution until the third dwell is already in progress.
-    driver.capture = {origin + 21000, origin + 15000, 5};
+    driver.capture = {origin + 21000, origin + 15000, 5, origin + 12000};
     timer.now = pos.CalculatedTick = origin + 22000;
     pos.Position = 220;
-    run();
+    assert(run() == std::make_tuple(origin + 12000, origin + 15000));
     assert(driver.pulse.On == origin + 21000 && driver.pulse.Off == origin + 24000);
     assert(driver.next[0].On == origin + 30000 && driver.next[3].Off == origin + 60000);
     scheduler.Execute<tick_t, tick_t>(pos, true, .003f, 10.f, .0005f);
     assert(driver.pulse.Off == origin + 23500 && driver.next[0].Off == origin + 32000);
-    driver.capture = {origin + 21000, origin + 23500, 6};
+    driver.capture = {origin + 21000, origin + 23500, 6, origin + 21000};
     timer.now = origin + 30300;
-    run();
+    assert(run() == std::make_tuple(origin + 21000, origin + 23500));
     assert(driver.pulse.On == timer.now && driver.pulse.Off == origin + 33000);
     timer.now = origin + 30600;
     run();
@@ -264,6 +276,13 @@ int main()
     timer.now += 36000;
     run();
     assert(driver.cancellations == cancels + 2);
+    // A skipped pulse, a captured edge at zero and a wrapped sequence.
+    assert(Load(false, 303));
+    assert(injection(true) == none);
+    driver.capture = {0xfffffff0, 0, 0x7ffffe};
+    assert(injection(false) == std::make_tuple(0xfffffff0u, 0u));
+    driver.capture = {3000, 7000, 0};
+    assert(injection(false) == std::make_tuple(3000u, 7000u));
     interpreter.Clear();
     assert(driver.owner == 0xffff);
 }

@@ -77,6 +77,10 @@ namespace
 
 int main()
 {
+    static_assert(IdleSequence(RawSequence(2)) == RawSequence(2));
+    static_assert(IdleSequence(RawSequence(3)) == RawSequence(4));
+    static_assert(IdleSequence(RawSequence(3) + 1) == RawSequence(4));
+    static_assert(IdleSequence(mask) == 0);
     // Exercise the actual HSR, rise and fall threads with no CPU updates
     // between up to nine pulses. Both the match times and Sequence wrap at 24 bits.
     for (unsigned count = 0; count <= MaxFollowing; ++count)
@@ -84,13 +88,12 @@ int main()
         Channel channel{true, QueueWords(count)};
         auto *f = channel.frame;
         channel.Run(Low + 2);
-        f[Command] = Arm;
-        f[Expected] = f[Sequence] = mask - 1;
+        f[Expected] = f[Sequence] = mask - 3;
         f[Start] = mask - 250;
         f[End] = f[Start] + 100;
         f[Minimum] = 90;
         f[Maximum] = 120;
-        f[Count] = count;
+        f[Command] = QueueCommand(false, count);
         for (unsigned i = 0; i < count; ++i)
         {
             const auto slot = count - 1 - i;
@@ -104,15 +107,27 @@ int main()
             assert(channel.matchA == ((f[Start] + 200 * i) & mask));
             channel.armedA = false;
             channel.pendingA = true;
+            const auto previous = f[CompletedOn];
             channel.Run(16, (channel.matchA + 15) & mask);
+            assert(f[CompletedOn] == previous);
             assert(channel.armedB && channel.matchB == ((f[On] + 90) & mask));
-            f[Count] = 0;
+            f[Command] = QueueCommand(false, 0);
             channel.Run(7); // stale sequence must not discard the live queue
             assert(f[LiveCount] == count - i);
+            if (i == 0)
+            {
+                // Adjust a live dwell at every queue depth, including zero.
+                f[Expected] = f[Sequence];
+                f[Command] = QueueCommand(true, count);
+                f[End] = f[On] + 110;
+                channel.Run(7);
+                assert(channel.matchB == f[End] && !channel.armedA && f[LiveCount] == count);
+            }
             channel.armedB = false;
             channel.pendingB = true;
             channel.Run(12, channel.matchB);
-            assert(f[Sequence] == 2 * i && f[Off] == channel.matchB);
+            assert(f[Sequence] == RawSequence(2 * i) && f[Off] == channel.matchB);
+            assert(f[CompletedOn] == f[On]);
         }
         assert(!channel.armedA && !channel.armedB);
     }
@@ -120,19 +135,18 @@ int main()
         Channel channel{true, QueueWords(1)};
         auto *f = channel.frame;
         channel.Run(High + 2);
-        f[Command] = Arm;
         f[Start] = 100;
         f[End] = 200;
         f[Minimum] = 80;
         f[Maximum] = 120;
-        f[Count] = 1;
+        f[Command] = QueueCommand(false, 1);
         f[Start1] = 300;
         f[End1] = 400;
         channel.Run(7);
         channel.armedA = false;
         channel.Run(16, 100);
-        f[Expected] = 1;
-        f[Command] = Adjust;
+        f[Expected] = RawSequence(1);
+        f[Command] = QueueCommand(true, 1);
         f[Start1] = 325;
         f[End1] = 425;
         channel.Run(7);
@@ -141,18 +155,18 @@ int main()
         assert(channel.armedA && channel.matchA == 325);
         channel.armedA = false;
         channel.pendingA = true;
-        f[Expected] = 2;
+        f[Expected] = RawSequence(2);
         f[Command] = Cancel;
         channel.Run(7);
         channel.Run(16, 325);
         assert(channel.armedB && channel.matchB == 425);
-        f[Command] = Adjust;
-        f[Expected] = 3;
+        f[Command] = QueueCommand(true, 1);
+        f[Expected] = RawSequence(3);
         f[End] = 425;
         channel.Run(7);
         assert(f[LiveCount] == 1);
         f[Command] = Cancel;
-        f[Expected] = 4;
+        f[Expected] = RawSequence(4);
         channel.Run(7);
         assert(!f[LiveCount] && channel.armedB && channel.matchB == 425);
         channel.armedB = false;
@@ -196,11 +210,11 @@ int main()
             assert(!channel.armedA && channel.pendingA);
             const uint32_t actual = (start + 40) & mask;
             channel.Run(16, actual);
-            assert(f[Sequence] == 1 && f[On] == actual && !channel.pendingA);
+            assert(f[Sequence] == RawSequence(1) && f[On] == actual && !channel.pendingA);
             assert(channel.armedB && channel.matchB == ((actual + 300) & mask));
             channel.Run(7); // stale arm
             assert(!channel.armedA);
-            f[Expected] = 1;
+            f[Expected] = RawSequence(1);
             f[Command] = Adjust;
             f[Minimum] = 200;
             f[Maximum] = 400;
@@ -218,7 +232,7 @@ int main()
             channel.armedB = false;
             channel.pendingB = true;
             channel.Run(12, channel.matchB);
-            assert(!channel.pendingB && f[Sequence] == 2 && f[Off] == f[End]);
+            assert(!channel.pendingB && f[Sequence] == RawSequence(2) && f[Off] == f[End]);
             channel.Run(7); // stale close
             assert(!channel.armedA && !channel.armedB);
         }
