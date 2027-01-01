@@ -4,7 +4,7 @@
 #include "E78System.h"
 #include "UDSService.h"
 #include "CircularBuffer.h"
-#include "EngineMain.h"
+#include "EFIGenieProgram.h"
 #include "CommunicationHandlers/CommunicationHandler_EFIGenie.h"
 
 #include <cstddef>
@@ -311,7 +311,7 @@ extern "C" int main()
 		{ramStart, ramSize, false},
 	};
 	// ISO-TP delivers from the CAN interrupt. A request can stop the tune,
-	// erase its flash or start a new one. Run it only between engine walks.
+	// erase its flash or start a new one. Run it only between program iterations.
 	struct Request
 	{
 		ICommunicationService *reply;
@@ -345,15 +345,15 @@ extern "C" int main()
 		WriteToFlash,
 		RequestProgrammingReset);
 
-	static EngineMain<&_variableMap, Services> engine;
+	static EFIGenieProgram<&_variableMap, Services> program;
 
 	auto writeTune = [](void *destination, const void *data, size_t length) {
 		// The active interpreter and its callbacks read this block directly.
-		return !engine.Running() && WriteTune(destination, data, length);
+		return !program.Running() && WriteTune(destination, data, length);
 	};
 	auto stopTune = [] {
 		PauseCAN guard;
-		engine.Stop();
+		program.Stop();
 		system.ETPUService.StopPWM();
 		return true;
 	};
@@ -362,9 +362,9 @@ extern "C" int main()
 			return false;
 		PauseCAN guard;
 		size_t configSize = 0;
-		return engine.Start(&_config, ConfigBlockSize, configSize);
+		return program.Start(&_config, ConfigBlockSize, configSize, EFIGenie::ProcessorDefinition::E78);
 	};
-	CommunicationHandler_EFIGenie efiGenieHandler(&_variableMap, timerService, writeTune, stopTune, startTune, &_config);
+	CommunicationHandler_EFIGenie efiGenieHandler(&_variableMap, timerService, writeTune, stopTune, startTune, &_config, ConfigBlockSize, EFIGenie::ProcessorDefinition::E78);
 	ICommunicationService* const efiGenieCommunicationService = canService->GetISOTPService(
 				  {0x601U, canBusA},
 				  {0x609U, canBusA},
@@ -386,7 +386,7 @@ extern "C" int main()
 			std::free(request.data);
 		}
 		efiGenieHandler.SendSubscriptions();
-		engine.Loop();
+		program.Loop();
 		if ((++loops & 63U) == 0U) boot->publishProgress(++progress);
 	}
 }

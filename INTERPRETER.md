@@ -8,18 +8,28 @@ Instruction lengths count four-byte words. Other lengths count bytes. Every inst
 
 | Field | Encoding |
 | --- | --- |
-| Length | A uint32 counting all bytes from the variable count through the final root, excluding the length word and CRC |
+| Processor | Eight bytes in fixed order. The target and every scalar layout must match before reading a word. |
+| Format | A uint32 with marker 0x45, version 5, index bits and size bits in descending byte order. E78 uses `0x45050c14`. |
+| Length | A uint32 counting bytes from the variable count through the final root, excluding the CRC |
 | Variable count | A uint32 giving the highest available one-based variable ID |
-| Format | A uint32 with the marker 0x45, version 3, index bit count and size bit count in descending byte order. E78 uses `0x45030c14`. |
 | Operation count | A uint32 giving the number of distinct operation IDs |
 | Operation IDs | One uint32 per distinct operation ID in order of first use, including nested operations |
-| Inputs | One instruction, normally a group |
-| Pre-sync | One instruction, executed once after the first inputs pass |
-| Sync condition | One instruction with a caller-provided result slot |
-| Main | One instruction, executed each loop after sync first becomes true |
-| CRC | The existing CRC32 over the length word and its payload |
+| Phases | A uint32 with two bits per root, least significant pair first. Startup is 1, loop is 2, both is 3. |
+| Roots | One instruction per active phase pair, in order |
+| CRC | CRC32 over the processor definition through the final root |
+| Variable metadata | uint32 compressed size, gzip declaration text, then a CRC32 over this size word and compressed data |
 
-The engine and expander use the same operation registry for a given set of board services. The expander has just the main root. Metadata can follow the CRC. The first root immediately follows the last operation ID.
+The first byte is `EF` in hex. The second identifies the target (1 E78,
+2 Purple Pill W806, 3 ESP32C6 Expander, 0 unassigned). Bytes 2 through 7
+hold two nibbles each, high nibble first, in VariableType order from UINT8 to
+BOOLEAN. The final nibble is reserved and zero. Bit 3 selects big-endian
+for multibyte types. The other bits store log2 of the byte alignment.
+The E78 prefix is `EF 01 09 AB 09 AB AB 00`. Format begins at byte 8,
+Length at byte 12, and variable metadata at byte `20 + Length`.
+
+The engine and expander use the same operation registry for a given set of
+board services. Rebuild tunes using the matching version 5 editor and firmware.
+The engine template uses phase mask 0x27. Its sync latch lives in the program.
 
 On E78 each instruction starts with one uint32. The upper 12 bits give a zero-based index into the ID table. The lower 20 bits count four-byte words including the header, payload, children and final padding. For example, `0x00100002` selects the second operation ID and spans eight bytes. A tune can reference 4,096 distinct IDs, each as often as needed. A group can encode up to 4,194,300 bytes including its children. The E78 config block limits the full tune to 128 KiB. The original header address remains the stable instance key.
 
@@ -48,7 +58,7 @@ Both widths must be positive integers totaling 32 or 64. A 64-bit header occupie
 | 40011 | A uint32 OBD-II PID responder ID followed by a uint32 communication service ID. |
 | 40012 | A uint32 UDS DID responder ID followed by a uint32 communication service ID. |
 
-Version 3 adds a four-byte count to each group. Rebuild earlier tunes with the matching editor. An empty group occupies eight bytes on E78. A package around Add with one forwarded input occupies 24 bytes. Its words are the package header, `3`, the three IDs, and the Add header.
+Every group stores a four-byte child count. An empty group occupies eight bytes on E78. A package around Add with one forwarded input occupies 24 bytes. Its words are the package header, `3`, the three IDs, and the Add header.
 
 ID zero in a package consumes the next caller slot, including for outputs. Positive IDs address the contiguous VariableMap. Groups pass the same frame to each child. Instructions may have at most 255 slots and a path may include up to 16 instructions including its root. These bounds limit temporary stack usage. The loader checks structure, registered operation IDs, input and output positions, and variable ID ranges. The encoder remains responsible for compatible variable types, hardware routing and meaningful calibration values.
 

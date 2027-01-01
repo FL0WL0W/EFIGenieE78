@@ -1,8 +1,8 @@
-#include "EngineMain.h"
+#include "EFIGenieProgram.h"
+#include "CommunicationHandlers/CommunicationHandler_EFIGenie.h"
 #include "InstructionImage.h"
 #include "UDSService.h"
 #include "CommunicationServiceShim.h"
-#include "ExpanderMain.h"
 #include <cassert>
 #include <cstdio>
 #include <vector>
@@ -92,16 +92,54 @@ namespace
         explicit Image(uint32_t count) : variableCount(count) {}
         size_t bytes() const { return config.size() * sizeof(uint32_t); }
 
-        void finish()
+        void finish(uint32_t phases = 2)
         {
-            config = {0, variableCount, EFIGenie::ConfigHeader::IndexedFormat,
+            const auto processor = EFIGenie::ProcessorDefinition::Native(EFIGenie::ProcessorDefinition::E78);
+            config = {0, 0, EFIGenie::ConfigHeader::ProgramFormat, 0, variableCount,
                       static_cast<uint32_t>(operationIds.size())};
+            std::memcpy(config.data(), &processor, sizeof(processor));
             config.insert(config.end(), operationIds.begin(), operationIds.end());
+            config.push_back(phases);
             config.insert(config.end(), words.begin(), words.end());
-            config[0] = bytes() - 4;
+            config[3] = bytes() - 16;
             config.push_back(CRC::CRC32(config.data(), bytes()));
         }
     };
+
+    void VariableMetadata()
+    {
+        Image image(1);
+        image.leaf(10001, Operation_GroupConfig<&interpreter>{0});
+        image.finish();
+        const auto headerWords = image.config.size();
+        image.config.push_back(64);
+        for (uint32_t i = 0; i < 16; ++i) image.config.push_back(0x01010101 * (i + 1));
+        image.config.push_back(0); // Trailer CRC is checked when decompiling the binary.
+        EFIGenie::CommunicationHandler_EFIGenie handler(&variables, &timer, {}, {}, {},
+            image.config.data(), image.bytes(), EFIGenie::ProcessorDefinition::E78);
+        std::vector<uint8_t> response;
+        CommunicationServiceShim service([&](const void *data, size_t length) {
+            const auto *bytes = static_cast<const uint8_t *>(data);
+            response.assign(bytes, bytes + length);
+        });
+        auto request = [&](uint32_t page) {
+            uint8_t command[5]{'m'};
+            std::memcpy(command + 1, &page, sizeof(page));
+            response.clear();
+            assert(handler.Receive(&service, command, sizeof(command)) == sizeof(command));
+            assert(response.size() == 65 && response[0] == 'm');
+        };
+        request(0);
+        assert(!std::memcmp(response.data() + 1, &image.config[headerWords], 64));
+        request(1);
+        assert(response[1] == 16 && response[4] == 16 && response[5] == 0 && response[64] == 0);
+        request(UINT32_MAX);
+        assert(response[1] == 0 && response[64] == 0);
+        reinterpret_cast<uint8_t *>(image.config.data())[3] ^= 0x80; // Opposite uint32 byte order.
+        assert(!EFIGenie::ConfigHeader::ReadLayout(image.config.data(), image.bytes()));
+        request(0);
+        for (size_t i = 1; i < response.size(); ++i) assert(!response[i]);
+    }
 
     void Diagnostics()
     {
@@ -111,7 +149,7 @@ namespace
         static ServiceRegistry registry;
         using DiagnosticServices = EmbeddedIOOperationServices<&interpreter, timerService, digitalService,
             NoService<IAnalogService>, diagnosticService, NoService<IPwmService>, &registry>;
-        EFIGenie::EngineMain<&variables, DiagnosticServices> engine;
+        EFIGenie::EFIGenieProgram<&variables, DiagnosticServices> engine;
 
         static Bytes response;
         static CommunicationServiceShim platform([](const void *data, size_t bytes) {
@@ -125,7 +163,6 @@ namespace
         assert(!registry.TryGet<ICommunicationService>(0));
 
         Image image(2);
-        image.leaf(10001, Operation_GroupConfig<&interpreter>{0});
         const auto init = image.openGroup(7);
         const auto channel = image.leaf(20033, Operation_CreateISOTPServiceConfig{1, {0x7e0, 0}, {0x7e8, 0}});
         image.leaf(40011, EFIGenie::Operation_CreateOBD2PIDResponderConfig{1, 1});
@@ -144,9 +181,7 @@ namespace
         const auto source = image.constant(UINT16, uint16_t{0x1234});
         image.close(did);
         image.close(init);
-        image.constant(BOOLEAN, true);
-        image.leaf(10001, Operation_GroupConfig<&interpreter>{0});
-        image.finish();
+        image.finish(1);
 
         const uint8_t request[] = {1, 0x0c};
         auto check = [&](auto &runtime) {
@@ -200,7 +235,7 @@ namespace
             stopped();
         }
 
-        EFIGenie::ExpanderMain<&variables, DiagnosticServices> expander;
+        EFIGenie::EFIGenieProgram<&variables, DiagnosticServices> expander;
         Image expanderImage(2);
         expanderImage.operationIds = image.operationIds;
         const auto initEnd = init + image.at(init)->Size() / sizeof(uint32_t);
@@ -213,7 +248,7 @@ namespace
         auto reject = [&](size_t index, uint32_t value) {
             Image invalid = image;
             invalid.words[index] = value;
-            invalid.finish();
+            invalid.finish(1);
             assert(!engine.Start(invalid.config.data(), invalid.bytes(), consumed));
             assert(!consumed && !engine.Running());
             stopped();
@@ -228,35 +263,57 @@ namespace
         image.leaf(20007, uint16_t{4});
         image.close(did);
         image.close(init);
-        image.constant(BOOLEAN, true);
-        image.leaf(10001, Operation_GroupConfig<&interpreter>{0});
-        image.finish();
+        image.finish(1);
         assert(!engine.Start(image.config.data(), image.bytes(), consumed));
         stopped();
     }
 
-    void SyncRoot()
+    void ProgramPhases()
     {
-        Image image(1);
-        image.leaf(10001, Operation_GroupConfig<&interpreter>{0});
-        image.leaf(10001, Operation_GroupConfig<&interpreter>{0});
-        image.leaf(20002, Operation_DigitalPinReadConfig{1, 0, 0});
-        image.package({1}, [&]{ image.leaf(20009); });
-        image.finish();
-        EFIGenie::EngineMain<&variables, Services> engine;
+        Image image(4);
+        auto inputs = image.openGroup(2);
+        image.package({1}, [&]{ image.leaf(20002, Operation_DigitalPinReadConfig{1, 0, 0}); });
+        image.package({4}, [&]{ image.leaf(20003, Operation_DigitalPinInterruptRecordConfig{2,0,0,8,0}); });
+        image.close(inputs);
+        image.package({2}, [&]{ image.constant(BOOLEAN, false); });
+        auto loop = image.openGroup(2);
+        image.package({2, 2, 1}, [&]{ image.leaf(10015); });
+        image.package({2}, [&]{
+            auto condition = image.open(10023);
+            image.package({3}, [&]{ image.leaf(20009); });
+            image.close(condition);
+        });
+        image.close(loop);
+        constexpr auto phases = 3u | (1u << 2) | (2u << 4);
+        image.finish(phases);
+
+        EFIGenie::EFIGenieProgram<&variables, Services> runtime;
         size_t consumed = 0;
-        digital.high = false;
-        assert(engine.Start(image.config.data(), image.bytes(), consumed));
-        engine.Loop();
-        assert(variables.Get(1)->Type == VOID);
-        digital.high = true;
-        engine.Loop();
-        assert(tick_t(*variables.Get(1)) == timer.now);
-        digital.high = false;
-        ++timer.now;
-        engine.Loop();
-        assert(tick_t(*variables.Get(1)) == timer.now);
-        engine.Stop();
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            digital.high = false;
+            const auto attachments = digital.attachments;
+            assert(runtime.Start(image.config.data(), image.bytes(), consumed));
+            assert(consumed == image.bytes() && digital.attachments == attachments + 1);
+            assert(variables.Get(1)->Type == BOOLEAN && !bool(*variables.Get(2)));
+            runtime.Loop();
+            assert(variables.Get(3)->Type == VOID);
+            digital.high = true;
+            runtime.Loop();
+            assert(tick_t(*variables.Get(3)) == timer.now);
+            digital.high = false;
+            ++timer.now;
+            runtime.Loop();
+            assert(tick_t(*variables.Get(3)) == timer.now && digital.attachments == attachments + 1);
+            runtime.Stop();
+            assert(!digital.interrupt && !runtime.StateBytes());
+        }
+        for (const auto invalid : {1u, 3u | (2u << 4), phases | (1u << 6)})
+        {
+            image.finish(invalid);
+            assert(!runtime.Start(image.config.data(), image.bytes(), consumed));
+            assert(!consumed && !runtime.Running() && !digital.interrupt);
+        }
     }
 
     void Engine()
@@ -290,11 +347,10 @@ namespace
             image.leaf(20007, uint16_t(4));
             image.close(prime);
         });
-        image.constant(BOOLEAN, true);
         const auto finalPackage = image.words.size();
         image.package({6,1}, [&]{ image.leaf(20011); });
-        image.finish();
-        EFIGenie::EngineMain<&variables, Services> engine;
+        image.finish(0x27);
+        EFIGenie::EFIGenieProgram<&variables, Services> engine;
         size_t consumed = 0;
         size_t stateBytes = 0;
         for (int i = 0; i < 100; ++i)
@@ -348,12 +404,12 @@ namespace
         Image oversized = image;
         const Operation_DigitalPinInterruptRecordConfig large{1, 0, 0, UINT16_MAX, 0};
         std::memcpy(&oversized.words[recorder + 1], &large, sizeof(large));
-        oversized.finish();
+        oversized.finish(0x27);
         assert(!engine.Start(oversized.config.data(), oversized.bytes(), consumed));
         assert(!engine.StateBytes() && !variables.Get(1) && !digital.interrupt);
 
         image.words[finalPackage + 3] = 99; // Second variable ID.
-        image.finish();
+        image.finish(0x27);
         assert(!engine.Start(image.config.data(), image.bytes(), consumed));
         assert(!consumed && !variables.Get(1) && digital.init == initializations && !digital.interrupt);
         assert(digital.attachments == attachments && can.Registrations() == registrations);
@@ -383,7 +439,7 @@ namespace
         });
         image.close(root);
         image.finish();
-        EFIGenie::ExpanderMain<&variables, Services> runtime;
+        EFIGenie::EFIGenieProgram<&variables, Services> runtime;
         size_t consumed;
         assert(runtime.Start(image.config.data(), image.bytes(), consumed));
         runtime.Loop();
@@ -396,9 +452,10 @@ namespace
 
 int main()
 {
+    VariableMetadata();
+    ProgramPhases();
     Expander();
     Diagnostics();
-    SyncRoot();
     Engine();
     std::puts("E78 diagnostics, expander and 100 engine restarts passed");
 }
