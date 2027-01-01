@@ -81,7 +81,7 @@ namespace
 
     using Registry = EFIGenie::EFIGenieOperationRegistry<EmbeddedIOOperationServices<&interpreter>>;
     constexpr auto operations = Registry::Operations();
-    static_assert(operations.size() == 9);
+    static_assert(operations.size() == 10 && operations.back().Id == 40014);
     static_assert(operations[5].Id == 40009 && operations[6].Id == 40010);
 
     struct Image : InstructionImage

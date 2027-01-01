@@ -149,8 +149,11 @@ an isolated bench with dummy loads before connecting coils or injectors.
 `E78System::Initialize()` calls `MPCAnalogService.Initialize()` after scheduling
 the watchdog task and before the engine configuration initializes any pins.
 
-`InitPin()` takes one initial reading and adds the channel to a continuous
-eQADC scan. Repeated initialization of the same pin is harmless. Direct and
+Each `InitPin()` adds a channel immediately, including while a scan is running.
+It drains only the affected converter, seeds the new channel, then restarts
+that scan and checks its first command sequence. Existing slots stay in place.
+Repeated initialization of the same pin is harmless. E78 calls `ResetPins()`
+when replacing a tune to drop channels belonging to the old tune. Direct and
 external-mux inputs use separate scans. The driver reserves FIFO 3 for setup,
 FIFOs 4 and 5 for scanning, and eDMA channels 8 through 11. `Read()` returns
 the latest voltage without waiting for a conversion. Uninitialized channels

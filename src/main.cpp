@@ -361,8 +361,19 @@ extern "C" int main()
 		if (!FlushConfigWrite())
 			return false;
 		PauseCAN guard;
+		program.Stop();
+		if (!system.MPCAnalogService.ResetPins())
+			return false;
 		size_t configSize = 0;
-		return program.Start(&_config, ConfigBlockSize, configSize, EFIGenie::ProcessorDefinition::E78);
+		if (!program.Start(&_config, ConfigBlockSize, configSize, EFIGenie::ProcessorDefinition::E78))
+			return false;
+		if (system.MPCAnalogService.PinInitializationFailed())
+		{
+			program.Stop();
+			system.ETPUService.StopPWM();
+			return false;
+		}
+		return true;
 	};
 	CommunicationHandler_EFIGenie efiGenieHandler(&_variableMap, timerService, writeTune, stopTune, startTune, &_config, ConfigBlockSize, EFIGenie::ProcessorDefinition::E78);
 	ICommunicationService* const efiGenieCommunicationService = canService->GetISOTPService(
